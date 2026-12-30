@@ -51,3 +51,6 @@ The other files are source, documentation and tests. Do not copy reference SDK s
 ## Sources
 
 Pinned primary references: [VISE v1.2.2](https://github.com/letilav0/VISE/releases/tag/v1.2.2), [tracked spawn API and native recipes](https://github.com/letilav0/VISE/blob/v1.2.2/docs/luau-cookbook.md), [custom animations](https://github.com/letilav0/VISE/blob/v1.2.2/docs/custom-animations.md), [ped catalog](https://github.com/letilav0/VISE/blob/v1.2.2/plugins/vise-menu/src/ped_catalog_data.hpp), [scenario catalog](https://github.com/letilav0/VISE/blob/v1.2.2/plugins/vise-menu/src/scenario_catalog.hpp). No game data or third-party executables are distributed.
+
+## Player participation (v0.7.0)
+In the Studio choose Participation: `Eu + NPC-uri` or `Eu + celalalt protagonist`. Start on foot, on a clear flat beach, away from story missions. Leave movement controls untouched while the circle forms. Your actual protagonist is a borrowed actor, and if selected the other protagonist is a newly tracked NPC copy. Stop through the menu or use Ctrl+Shift+End for emergency player release. No save operations or character switching performed by the script.

@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.6.4 Hora Studio.
+-- Hora v0.7.0 Hora Studio.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -11,6 +11,9 @@ local CAST={
     "0x11CE72690BB236BC", "0xC6ED32E34FA2199E", -- vise-validate: model-hash
     "0x72EAD4A78A790245", "0xF40449ACF1E3BEE4", -- vise-validate: model-hash
 }
+-- VISE v1.2.2 object_ped_catalog.hpp verified 64-bit model keys.
+local JASON="0xB7431D4F0C0A634F" -- vise-validate: model-hash
+local LUCIA="0xA6B910D64A400959" -- vise-validate: model-hash
 local native=vise.native
 local function call(name: string, sig: string, ...: any): (boolean,...any)
     return pcall(native.call,name,sig,...)
@@ -22,16 +25,29 @@ local function exists(h: string): boolean
 end
 local pivot:any=nil
 local pivotRequest:number?=nil
+local borrowedHandle:string?=nil
+local borrowedActive=false
+local borrowedPosed=false
+local borrowedPoint:any=nil
+local activeGuest:string?=nil
+local function currentPlayer():string?
+    local ok,h=call("PLAYER::PLAYER_PED_ID","->h")
+    if ok and type(h)=="string" and exists(h) then return h end
+    return nil
+end
+local function isBorrowed(h:string):boolean return borrowedHandle~=nil and h==borrowedHandle end
 local host: any={}
 function host.log(msg: string)
     vise.log("[HoraRig] "..msg)
 end
 function host.player()
     if not native.available() then return nil end
-    local ok,h=call("PLAYER::PLAYER_PED_ID","->h")
-    if not ok or not exists(h) then return nil end
-    local onFoot,foot=call("PED::IS_PED_ON_FOOT","h->b",h)
-    if not onFoot or foot~=true then return nil end
+    local h=currentPlayer();if not h then return nil end
+    if borrowedActive and not isBorrowed(h) then return nil end
+    if not borrowedActive then
+        local onFoot,foot=call("PED::IS_PED_ON_FOOT","h->b",h)
+        if not onFoot or foot~=true then return nil end
+    end
     local op,x,y,z=call("ENTITY::GET_ENTITY_COORDS","h,b->v3",h,true)
     local oh,heading=call("ENTITY::GET_ENTITY_HEADING","h->f32",h)
     if not op or not oh or type(x)~="number" or type(y)~="number" or type(z)~="number" then return nil end
@@ -47,7 +63,7 @@ function host.ground(x: number,y: number,z: number)
     return gz
 end
 function host.queue(i: number,p: any)
-    local m=CAST[((i-1)%#CAST)+1]
+    local m=(i==2 and activeGuest) or CAST[((i-1)%#CAST)+1]
     local ok,id=call("VISE::_CREATE_PED_TRACKED","u64,v3,f32->u32",m,p.x,p.y,p.z,p.heading)
     if ok and type(id)=="number" and id>0 then return id end
     return nil
@@ -63,6 +79,8 @@ end
 host.exists=exists
 function host.configure(h: string,p: any)
     if not exists(h) then return false end
+    if isBorrowed(h) then borrowedPoint=p;return currentPlayer()==h end
+    if h==currentPlayer() then return false end
     local ok=call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY","h,b,b->",h,true,true)
     if not ok then return false end
     call("ENTITY::SET_ENTITY_VISIBLE","h,b->",h,true)
@@ -74,6 +92,9 @@ function host.configure(h: string,p: any)
     return true
 end
 function host.remove(h: string)
+    -- Hard guard even if a tracked-spawn response or caller misidentifies a
+    -- real protagonist. The borrowed actor is never mission-owned/deleted.
+    if isBorrowed(h) or h==currentPlayer() then host.log("Protected real player from deletion");return end
     if not exists(h) then return end
     call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,false)
     local b=buffer.create(16);buffer.writestring(b,0,h,16)
@@ -129,6 +150,21 @@ local function clearGesture(h:string)
 end
 function host.customReady():boolean return vise.anim~=nil and vise.anim.pose~=nil and type(vise.anim.pose.set_many)=="function" end
 function host.startCustom(h:string):boolean
+    if isBorrowed(h) then
+        if currentPlayer()~=h or not borrowedPoint or not (vise.anim.pose and vise.anim.pose.clear) then return false end
+        local onFoot,foot=call("PED::IS_PED_ON_FOOT","h->b",h)
+        local ok,x,y,z=call("ENTITY::GET_ENTITY_COORDS","h,b->v3",h,true)
+        if not onFoot or foot~=true or not ok or type(x)~="number" or type(y)~="number" or type(z)~="number" then return false end
+        if (x-borrowedPoint.x)^2+(y-borrowedPoint.y)^2>.40^2 then host.log("Player moved during preparation; no player was moved back.");return false end
+        local froze=call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
+        if not froze then return false end
+        borrowedActive=true;borrowedPosed=false
+        -- No primary task resets, AI flags, mission ownership, model swaps,
+        -- save writes or global input locks on the real protagonist.
+        call("ENTITY::SET_ENTITY_HEADING","h,f32->",h,borrowedPoint.heading)
+        host.log("Real player joined as borrowed actor; never delete.");return true
+    end
+    if h==currentPlayer() then return false end
     call("TASK::CLEAR_PED_TASKS_IMMEDIATELY","h,b,b->",h,false,true);suppress(h)
     clearGesture(h)
     call("TASK::TASK_STAND_STILL","h,i32->",h,600000);call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
@@ -136,6 +172,26 @@ function host.startCustom(h:string):boolean
     return true
 end
 function host.stopCustom(h:string)
+    if isBorrowed(h) or h==currentPlayer() then
+        if isBorrowed(h) and borrowedActive then
+            if exists(h) then
+                if pivot then
+                    local ok,linked=call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",h,pivot)
+                    if ok and linked==true then call("ENTITY::DETACH_ENTITY","h,b,b->",h,true,true) end
+                end
+                if borrowedPosed and vise.anim and vise.anim.pose and vise.anim.pose.clear then
+                    for _,side in ipairs({"l","r"}) do
+                        for _,bone in ipairs({"upperarm","forearm","hand","thigh","calf","foot"}) do
+                            pcall(vise.anim.pose.clear,h,"skel_"..side.."_"..bone)
+                        end
+                    end
+                end
+                call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,false)
+            end
+            borrowedActive=false;borrowedPosed=false;host.log("Real player released and unfrozen; story actor retained.")
+        end
+        return
+    end
     if pivot and exists(h) then call("ENTITY::DETACH_ENTITY","h,b,b->",h,true,true) end
     if vise.anim and vise.anim.pose and vise.anim.pose.clear_all and exists(h) then pcall(vise.anim.pose.clear_all,h) end
     if exists(h) then call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,false) end
@@ -143,6 +199,8 @@ end
 function host.startStock(h:string):boolean return false end
 local director=Core.new(host,{count=8,radius=Choreo.radius(8),forward=6.5})
 local chosenCount,chosenStyle,chosenBpm=8,1,145
+local chosenCast=1
+local castNames={"NPC-uri","Eu + NPC-uri","Eu + celalalt protagonist"}
 local activeStyle,activeBpm,activeRadius=1,145,Choreo.radius(8)
 local menuOpen=false
 local menuRow=1
@@ -241,6 +299,7 @@ local function batch(r:any, neutral:boolean, phase:number?):boolean
     end
     local ok,res,why=pcall(vise.anim.pose.set_many,r.h,bones,poseOptions)
     if not ok or res==false or res==nil then host.log("Pose batch failed: "..tostring(why or res));return false end
+    if isBorrowed(r.h) then borrowedPosed=true end
     return true
 end
 local function capture(i:number):boolean
@@ -295,6 +354,7 @@ local function measure(): (number,number)
     return sum/#links,max
 end
 local function restoreFormation(reason:string)
+    if borrowedActive then director:stop("player participation ended: "..reason);clearPivot();stage="hold";menuOpen=true;menuNote="Player released. Retry on flat sand.";return end
     host.log("Restoring original standing circle: "..reason)
     for _,r in ipairs(rigs) do
         if exists(r.h) then
@@ -307,7 +367,7 @@ local function restoreFormation(reason:string)
     end
     clearPivot();stage="hold";acc=0;menuOpen=true;menuNote="Pivot calibration failed. Stop and retry."
 end
-local function reset() clearPivot();stageAge=0;gestureCursor=1;gestureCount=0;refreshCount=0;regripIdx=1;regripRounds=0;regripRetry=0;regripGood=0;stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
+local function reset() clearPivot();borrowedHandle=nil;borrowedActive=false;borrowedPosed=false;borrowedPoint=nil;activeGuest=nil;stageAge=0;gestureCursor=1;gestureCount=0;refreshCount=0;regripIdx=1;regripRounds=0;regripRetry=0;regripGood=0;stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
 local function tick(dt:number)
     if director.state~="dancing" then if stage~="idle" then reset() end;drainPivot();return end
     elapsed+=math.clamp(dt,0,.15);acc+=math.clamp(dt,0,.15);report+=math.clamp(dt,0,.15);stageAge+=math.clamp(dt,0,.15)
@@ -435,8 +495,10 @@ local function tick(dt:number)
         if attached==0 or dist<.075 then pivotBias=r.attachBias end
         -- Attachment creation may reactivate ambient behaviour. Reapply the
         -- lock AFTER verifying the native attachment, not only before it.
-        suppress(r.h);clearGesture(r.h)
-        call("PED::SET_PED_KEEP_TASK","h,b->",r.h,true)
+        if not isBorrowed(r.h) then
+            suppress(r.h);clearGesture(r.h)
+            call("PED::SET_PED_KEEP_TASK","h,b->",r.h,true)
+        end
         attached+=1;attachPhase="attach";host.log(string.format("Attached %d/%d; root error %.3f m, heading %.3f rad",attached,#rigs,dist,err));return
     end
     if stage=="pivot_check" then
@@ -460,7 +522,7 @@ local function tick(dt:number)
         if acc<.12 then return end;acc=0
         local r=rigs[regripIdx]
         if r then
-            suppress(r.h);clearGesture(r.h)
+            if not isBorrowed(r.h) then suppress(r.h);clearGesture(r.h) end
             local left,right=chain(r.h,"l",false),chain(r.h,"r",false)
             -- Keep the solved previous pose alive while scanning the others.
             if not batch(r,false,nil) then director:stop("regrip pose refresh failed");return end
@@ -515,7 +577,7 @@ local function tick(dt:number)
         -- One actor per tick keeps the sweep cheap. Clear any secondary task
         -- even when the gesturing query is false (other idle layers exist).
         local lock=rigs[gestureCursor]
-        if lock and exists(lock.h) then
+        if lock and exists(lock.h) and not isBorrowed(lock.h) then
             local ok,gesturing=call("PED::IS_PED_GESTURING","h->b",lock.h)
             if ok and gesturing==true then gestureCount+=1 end
             clearGesture(lock.h)
@@ -527,6 +589,10 @@ local function tick(dt:number)
             if not batch(r,false,motionTime/cycleDuration) then director:stop("pose rejected during rotation");return end
         end
         if report>=2 then
+            if borrowedActive and borrowedHandle then
+                local ok,linked=call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",borrowedHandle,pivot)
+                if not ok or linked~=true then director:stop("player detached; released safely");return end
+            end
             local sec=report;report=0;local avg,max=measure();host.log(string.format("Rotating grip mean=%.3f m max=%.3f m cadence=%.1f updates/s gestures=%d",avg,max,updateCount/sec,gestureCount));updateCount=0;gestureCount=0
             if avg>.33 or max>1.0 then badGrip+=1 else badGrip=0 end
             if badGrip>=3 then stage="hold";host.log("Ring paused: persistent grip drift beyond tolerance.") end
@@ -548,30 +614,58 @@ local function menuAction(delta:number)
         elseif native.resolve("PED::GET_PED_BONE_COORDS") and host.customReady() then
             reset();activeStyle=chosenStyle;activeBpm=chosenBpm;activeRadius=Choreo.radius(chosenCount)
             cycleDuration=Choreo.duration(activeStyle,activeBpm);cycleSamples=activeStyle==1 and 144 or 48
-            director=Core.new(host,{count=chosenCount,radius=activeRadius,forward=math.max(6.5,activeRadius+2.5)})
+            if chosenCast~=1 then
+                local h=currentPlayer();if not h then menuNote="Current player unavailable.";return end
+                local okAttached,alreadyAttached=call("ENTITY::IS_ENTITY_ATTACHED","h->b",h)
+                if not okAttached or alreadyAttached==true then menuNote="Use a free, on-foot protagonist.";return end
+                borrowedHandle=h
+                if chosenCast==3 then
+                    local ok,model=call("ENTITY::GET_ENTITY_MODEL","h->u64",h)
+                    if not ok or type(model)~="string" then borrowedHandle=nil;menuNote="Player model unavailable.";return end
+                    model=string.upper(model)
+                    if model==string.upper(JASON) then activeGuest=LUCIA
+                    elseif model==string.upper(LUCIA) then activeGuest=JASON
+                    else borrowedHandle=nil;menuNote="Choose Jason or Lucia first.";return end
+                    host.log("Other protagonist will be a new tracked NPC copy, not the story actor.")
+                end
+            end
+            director=Core.new(host,{count=chosenCount,radius=activeRadius,forward=borrowedHandle and activeRadius or math.max(6.5,activeRadius+2.5),borrowed=borrowedHandle})
             if director:start(true) then menuOpen=false;menuNote="Preparing the circle..." else menuNote="Stand on flat sand, on foot." end
         else menuNote="Rig API unavailable." end
-    elseif menuRow==5 then menuOpen=false
+    elseif menuRow==6 then menuOpen=false
     elseif not idle then menuNote="Stop the circle before changing settings."
     elseif menuRow==2 then chosenCount=math.clamp(chosenCount+delta,4,12)
     elseif menuRow==3 then chosenStyle=(chosenStyle-1+delta)%2+1;chosenBpm=chosenStyle==1 and 145 or 115
-    elseif menuRow==4 then chosenBpm=math.clamp(chosenBpm+delta*5,90,170) end
+    elseif menuRow==4 then chosenBpm=math.clamp(chosenBpm+delta*5,90,170)
+    elseif menuRow==5 then chosenCast=(chosenCast-1+delta)%3+1 end
 end
 vise.on_tick(function(dt:number)
     if not native.available() then return end
+    local endEdge=pressed(0x23)
+    local emergency=endEdge and vise.input.is_down(0x11) and vise.input.is_down(0x10) -- Ctrl+Shift+End
+    if emergency and borrowedActive then
+        if borrowedHandle then host.stopCustom(borrowedHandle) end
+        director:stop("player emergency release");reset();menuOpen=false;return
+    end
     local down=vise.input.is_down(0x11) and vise.input.is_down(0x10) and vise.input.is_down(0x49)
     if down and not held then menuOpen=not menuOpen;menuRow=1;menuNote="Select with arrows, Enter to apply." end
     held=down
     local up,dn,left,right,enter,back,esc=pressed(0x26),pressed(0x28),pressed(0x25),pressed(0x27),pressed(0x0D),pressed(0x08),pressed(0x1B)
     if menuOpen then
         if back or esc then menuOpen=false
-        elseif up then menuRow=(menuRow-2)%5+1
-        elseif dn then menuRow=menuRow%5+1
+        elseif up then menuRow=(menuRow-2)%6+1
+        elseif dn then menuRow=menuRow%6+1
         elseif enter then menuAction(1)
-        elseif left and menuRow>=2 and menuRow<=4 then menuAction(-1)
-        elseif right and menuRow>=2 and menuRow<=4 then menuAction(1) end
+        elseif left and menuRow>=2 and menuRow<=5 then menuAction(-1)
+        elseif right and menuRow>=2 and menuRow<=5 then menuAction(1) end
     end
-    director:tick(dt);tick(dt)
+    -- Ordinary Lua errors must release the borrowed player immediately.
+    local ok,why=pcall(function() director:tick(dt);tick(dt) end)
+    if not ok then
+        host.log("Dance callback failed: "..tostring(why))
+        if borrowedActive and borrowedHandle then host.stopCustom(borrowedHandle) end
+        director:stop("script error");reset();menuNote="Dance stopped safely.";menuOpen=true
+    end
 end)
 if vise.ui and vise.ui.on_hud then
     vise.ui.on_hud(function()
@@ -579,15 +673,15 @@ if vise.ui and vise.ui.on_hud then
         local w,h=vise.ui.viewport_size();if not w or not h or w<=0 or h<=0 then return end
         local ui=vise.ui;local scale=math.clamp(h/900,.75,1.25)
         local x,y=math.max(18,w*.035),math.max(18,h*.07)
-        local width=math.min(w*.58,470*scale);local rh=39*scale;local height=335*scale
+        local width=math.min(w*.58,520*scale);local rh=39*scale;local height=374*scale
         local function rect(a:number,b:number,c:number,d:number,r:number,g:number,bl:number,alpha:number) ui.draw_rect(a,b,c,d,r,g,bl,alpha,0) end
         local function txt(a:number,b:number,t:string,r:number,g:number,bl:number) ui.draw_text(a,b,t,r,g,bl,1) end
         rect(x,y,width,height,.025,.04,.055,.96);rect(x,y,width*.34,4*scale,.06,.36,.83,1)
         rect(x+width*.34,y,width*.33,4*scale,.98,.80,.10,1);rect(x+width*.67,y,width*.33,4*scale,.87,.10,.20,1)
         txt(x+16*scale,y+16*scale,"H O R A  /  V I C E  C I T Y",1,.89,.53)
-        txt(x+16*scale,y+41*scale,"DANCE STUDIO  |  v0.6.4",.63,.78,.85)
+        txt(x+16*scale,y+41*scale,"DANCE STUDIO  |  v0.7.0",.63,.78,.85)
         local live=director.state~="idle"
-        local rows={{live and "Opreste hora" or "Porneste hora",live and stage or "START"},{"Dansatori",tostring(chosenCount)},{"Coregrafie",styleNames[chosenStyle]},{"Tempo",tostring(chosenBpm).." BPM"},{"Inchide meniul","BACK"}}
+        local rows={{live and "Opreste hora" or "Porneste hora",live and stage or "START"},{"Dansatori",tostring(chosenCount)},{"Coregrafie",styleNames[chosenStyle]},{"Tempo",tostring(chosenBpm).." BPM"},{"Participare",castNames[chosenCast]},{"Inchide meniul","BACK"}}
         for i,row in ipairs(rows) do
             local ry=y+72*scale+(i-1)*rh
             if i==menuRow then rect(x+8*scale,ry,width-16*scale,rh-3*scale,.14,.31,.38,.96) end
@@ -600,4 +694,4 @@ if vise.ui and vise.ui.on_hud then
     end)
 end
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload();clearPivot();if pivotRequest then host.release(pivotRequest);pivotRequest=nil end end end)
-host.log("v0.6.4 Hora Studio ready: Ctrl+Shift+I opens the dance menu. Stop U/H/J first.")
+host.log("v0.7.0 Hora Studio ready: Ctrl+Shift+I opens the dance menu. Stop U/H/J first.")

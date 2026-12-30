@@ -18,11 +18,11 @@ export type Host = {
     startStock: (string) -> boolean,
     log: (string) -> (),
 }
-export type Config = { count: number?, radius: number?, forward: number? }
+export type Config = { count: number?, radius: number?, forward: number?, borrowed: string? }
 function M.formation(px: number, py: number, pz: number, heading: number, count: number, radius: number, forward: number): {Point}
     assert(count >= 4 and count <= 12 and count % 1 == 0)
     assert(radius >= .75 and radius <= 4.5)
-    assert(forward >= radius + 1 and forward <= 12)
+    assert(forward >= radius and forward <= 12)
     local cx = px - math.sin(heading) * forward
     local cy = py + math.cos(heading) * forward
     local points: {Point} = {}
@@ -39,7 +39,7 @@ end
 function M.new(host: Host, config: Config?): any
     local c: Config = config or {}
     local self: any = {
-        host=host, count=c.count or 8, radius=c.radius or 2.25, forward=c.forward or 6.5,
+        host=host, count=c.count or 8, radius=c.radius or 2.25, forward=c.forward or 6.5, borrowed=c.borrowed,
         state="idle", points={}, actors={}, pending=nil, index=1,
         elapsed=0, wait=0, check=0, wantCustom=true, actualMode="none",
         abortReason="", origin=nil,
@@ -47,7 +47,7 @@ function M.new(host: Host, config: Config?): any
     function self.clearActors(self: any)
         for _, h in ipairs(self.actors) do
             self.host.stopCustom(h)
-            if self.host.exists(h) then self.host.remove(h) end
+            if h~=self.borrowed and self.host.exists(h) then self.host.remove(h) end
         end
         table.clear(self.actors)
     end
@@ -90,6 +90,7 @@ function M.new(host: Host, config: Config?): any
             end
         end
         if not useCustom or not ok then
+            if self.borrowed then self:stop("player dance setup refused");return end
             for _, h in ipairs(self.actors) do self.host.stopCustom(h) end
             for _, h in ipairs(self.actors) do
                 if not self.host.startStock(h) then self:stop("dance task refused"); return end
@@ -111,7 +112,7 @@ function M.new(host: Host, config: Config?): any
             if req then
                 local state,h=self.host.poll(req)
                 if state==2 or state==3 or state==0 or self.elapsed>12 then
-                    if state==2 and h and self.host.exists(h) then self.host.remove(h) end
+                    if state==2 and h and h~=self.borrowed and self.host.exists(h) then self.host.remove(h) end
                     self.host.release(req); self.pending=nil; self:finish()
                 end
             else self:finish() end
@@ -136,7 +137,7 @@ function M.new(host: Host, config: Config?): any
                 if state==1 and self.elapsed<=10 then return end
                 if state==1 then self:stop("spawn timeout"); return end
                 self.host.release(self.pending); self.pending=nil
-                if state~=2 or not h or not self.host.exists(h) then self:stop("spawn refused"); return end
+                if state~=2 or not h or h==self.borrowed or not self.host.exists(h) then self:stop("spawn refused"); return end
                 table.insert(self.actors,h)
                 if not self.host.configure(h,self.points[self.index]) then self:stop("actor setup refused"); return end
                 self.index+=1;self.wait=0.15;self.elapsed=0
@@ -145,6 +146,12 @@ function M.new(host: Host, config: Config?): any
             end
             self.wait-=dt
             if self.wait>0 then return end
+            if self.borrowed and self.index==1 then
+                if not self.host.exists(self.borrowed) then self:stop("borrowed player unavailable");return end
+                table.insert(self.actors,self.borrowed)
+                if not self.host.configure(self.borrowed,self.points[1]) then self:stop("borrowed player refused");return end
+                self.index=2;self.wait=.15;return
+            end
             self.pending=self.host.queue(self.index,self.points[self.index])
             self.elapsed=0
             if not self.pending or self.pending==0 then self.pending=nil;self:stop("spawn queue refused") end
@@ -177,7 +184,7 @@ function M.new(host: Host, config: Config?): any
         if self.pending then
             local req=self.pending
             local state,h=self.host.poll(req)
-            if state==2 and h and self.host.exists(h) then self.host.remove(h) end
+            if state==2 and h and h~=self.borrowed and self.host.exists(h) then self.host.remove(h) end
             self.host.release(req); self.pending=nil
         end
         self.state="idle"
