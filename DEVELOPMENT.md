@@ -43,3 +43,6 @@ Live v0.4.4 cadence initially improved to ~27–28/s, but mean estimated palm ga
 
 ## v0.5.0 shared pivot experiment
 Live v0.4.5 initially reduced palm gaps to ~0.058–0.104 m mean but drifted sharply to >1 m; user still saw heavy tremor. Rebase on sustained-contact v0.4.2. Replace eight independent per-frame root teleports with one invisible tracked parent prop, one heading update, and eight skeletal poses. Validate every attachment against original actor root position and heading, try radians first and degrees only if first attachment is otherwise verified, check group grip again, and abort/clean up if validation fails. ABI sources: VISE v1.2.2 cookbook tracked-object API and ViceHook native catalog ATTACH_ENTITY_TO_ENTITY, DETACH_ENTITY and IS_ENTITY_ATTACHED_TO_ENTITY. Exact engine flag and rotational behavior remain experimental; no claim of live acceptance.
+
+## v0.5.1 tracked pivot model
+Live v0.5.0 measured 0.022 m mean / 0.036 m maximum estimated palm separation, but the sample object request did not complete and the safety gate cleaned up the dancers. Switch to a ninth exact tracked ped using one of the known successful cast models, with no visibility or active AI, freeze/collision off, and the same attachment geometry validation. Log request status and elapsed time.

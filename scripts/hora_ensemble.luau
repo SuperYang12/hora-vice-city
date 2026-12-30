@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.5.0 single-pivot ensemble.
+-- Hora v0.5.1 tracked-pivot ensemble.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -299,8 +299,9 @@ local function tick(dt:number)
             end
         end
         if complete then
-            -- One verified tracked prop supplies a common parent transform.
-            local ok,id=call("VISE::_CREATE_OBJECT_TRACKED","u64,v3,b->u32",vise.mm3_64("prop_barrel_02a"),cx,cy,rigs[1].origin.z,false)
+            -- Use a known, previously spawned model; the cookbook sample prop
+            -- was refused at runtime. Keep the ninth actor invisible and inert.
+            local ok,id=call("VISE::_CREATE_PED_TRACKED","u64,v3,f32->u32",CAST[1],cx,cy,rigs[1].origin.z,0)
             if not ok or type(id)~="number" or id<=0 then director:stop("pivot creation refused");return end
             pivotRequest=id;stage="pivot_wait";stageAge=0;acc=0
             host.log("Step cache complete; preparing invisible shared pivot.")
@@ -316,6 +317,10 @@ local function tick(dt:number)
             if not h or not exists(h) then director:stop("pivot missing");return end
             pivot=h
             call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY","h,b,b->",h,true,true)
+            call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",h,true)
+            call("TASK::CLEAR_PED_TASKS_IMMEDIATELY","h,b,b->",h,false,true)
+            suppress(h)
+            call("TASK::TASK_STAND_STILL","h,i32->",h,600000)
             call("ENTITY::SET_ENTITY_VISIBLE","h,b->",h,false)
             call("ENTITY::SET_ENTITY_COLLISION","h,b,b,b->",h,false,false,false)
             call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
@@ -323,7 +328,7 @@ local function tick(dt:number)
             local ok,x,y,z=call("ENTITY::GET_ENTITY_COORDS","h,b->v3",h,true)
             if not ok or type(x)~="number" or type(y)~="number" or type(z)~="number" then director:stop("pivot position unavailable");return end
             pivotPos=R.v(x,y,z);stage="pivot_attach";stageAge=0;acc=0;attached=0;attachPhase="attach";attachWait=0;return
-        elseif st~=1 or stageAge>10 then director:stop("pivot timed out");return end
+        elseif st~=1 or stageAge>15 then host.log("Pivot request state="..tostring(st).." age="..string.format("%.2f",stageAge));director:stop("pivot failed to load");return end
         return
     end
     if stage=="pivot_attach" then
@@ -397,4 +402,4 @@ vise.on_tick(function(dt:number)
     held=down;director:tick(dt);tick(dt)
 end)
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload();clearPivot();if pivotRequest then host.release(pivotRequest);pivotRequest=nil end end end)
-host.log("v0.5.0 single-pivot ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
+host.log("v0.5.1 tracked-pivot ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
