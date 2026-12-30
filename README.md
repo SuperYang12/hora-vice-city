@@ -1,5 +1,15 @@
 # Hora de Vice City — v0.1.0 prototype
 
+## Current version: 0.6.0 Hora Studio
+
+- Ctrl+Shift+I opens the in-game dance studio. Arrow keys select/change; Enter starts or stops; Backspace closes.
+- Choose 4–12 dancers, Moldovenească (Câmpulung-inspired) or Petrecere, and tempo 90–170 BPM. Stop before changing settings.
+- Runtime files for this version: `scripts/hora_ensemble.luau`, `scripts/lib/hora_core.luau`, `scripts/lib/hora_rig.luau`, `scripts/lib/hora_choreo.luau`. The older H/U/J experimental hotkeys remain separate.
+- [Cultural references and choreography adaptation](docs/HORA-CHOREOGRAPHY.md). [Development journal](DEVELOPMENT.md). No copyrighted music or third-party game assets are bundled.
+- Offline: 11/11 lifecycle tests, 5/5 choreography tests, 5/5 Python grip geometry tests, clean compilation, clean strict VISE validation. v0.6.0 still needs visual gameplay testing.
+
+The sections below retain the original prototype history.
+
 A separate story-mode filming mod for the **"De ce ești încă în Chapter 3? / Ce fac eu:"** gag. It creates eight pedestrians in a circle on an open beach in front of the player and starts the whole group together. This package is independent from Cinematic Lyrics and doesn't modify game files, saves, weather, the radio, or trainer settings.
 
 ## Controls (VISE 1.2.2, build 1.0.2.1)

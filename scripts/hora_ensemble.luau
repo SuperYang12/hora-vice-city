@@ -1,8 +1,9 @@
 --!strict
--- Hora v0.5.3 lively hora.
+-- Hora v0.6.0 Hora Studio.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
+local Choreo=require("hora_choreo")
 local SCENARIO=0x562CB17D -- catalog: stand_dance_latin_med
 local CAST={
     "0x005EECF9D1881384", "0xB54CFC21ABEA6939", -- vise-validate: model-hash
@@ -140,14 +141,18 @@ function host.stopCustom(h:string)
     if exists(h) then call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,false) end
 end
 function host.startStock(h:string):boolean return false end
-local director=Core.new(host,{count=8,radius=1.48,forward=6.5})
+local director=Core.new(host,{count=8,radius=Choreo.radius(8),forward=6.5})
+local chosenCount,chosenStyle,chosenBpm=8,1,145
+local activeStyle,activeBpm,activeRadius=1,145,Choreo.radius(8)
+local menuOpen=false
+local menuRow=1
+local menuNote="Choose a dance and start."
+local styleNames={"Moldoveneasca / Campulung","Petrecere / upbeat"}
 local stage="idle";local elapsed=0;local motionTime=0;local acc=0;local sampleIdx=1;local rounds=0;local report=0;local cx,cy=0,0
 local badGrip=0
 local updateCount=0
-local cycleSamples=48
-local cycleDuration=1.04 -- two alternating steps, approximately 115 steps/min
-local turnSpeed=.38 -- constant average orbital velocity in radians/s
-local stanceFraction=.55
+local cycleSamples=64
+local cycleDuration=Choreo.duration(activeStyle,activeBpm)
 local pivotPos:any=nil
 local attached=0
 local attachPhase="attach"
@@ -182,21 +187,7 @@ local function cacheSlice():boolean
         else
             if not r.cycle then r.cycle={{},{}} end
             local c=cacheLeg==1 and r.lleg or r.rleg
-            -- Alternating lateral swing and planted-foot phase, synchronized
-            -- to the common orbit. Soft inward accent on the lifting step.
-            local phase=(cacheKey/cycleSamples+(cacheLeg-1)*.5)%1
-            local radius=math.sqrt((r.origin.x-cx)^2+(r.origin.y-cy)^2)
-            local halfTravel=math.clamp(radius*turnSpeed*cycleDuration*stanceFraction*.5,.10,.17)
-            local step,lift,inward=0,0,0
-            if phase<stanceFraction then
-                step=halfTravel*(1-2*phase/stanceFraction)
-            else
-                local swing=(phase-stanceFraction)/(1-stanceFraction)
-                local ease=swing*swing*(3-2*swing)
-                local pulse=math.sin(math.pi*swing)
-                step=halfTravel*(2*ease-1)
-                lift=.12*pulse^1.5;inward=.025*pulse
-            end
+            local step,lift,inward=Choreo.foot(activeStyle,cacheKey/cycleSamples,cacheLeg,activeBpm,activeRadius)
             local goal=R.add(c.last.p,R.add(R.add(R.mul(r.tangent,step),R.mul(r.forward,inward)),R.v(0,0,lift)))
             local q=R.limb(c,goal,r.forward,true)
             r.cycle[cacheLeg][cacheKey+1]=q or {first=c.base[1],mid=c.base[2],last=c.base[3]}
@@ -259,6 +250,12 @@ local function assign():boolean
         if ar.link or bl.link then host.log("Ambiguous neighboring arm geometry");return false end
         local t=R.shared(ar.first.p,bl.first.p,ar.l1+ar.l2+.07,bl.l1+bl.l2+.07)
         if not t then host.log("Grip unreachable for pair "..i);return false end
+        -- Traditional shoulder-height handhold, only when both actual arm
+        -- lengths leave a comfortable reach margin. Keep the low fallback.
+        if activeStyle==1 then
+            local high=R.add(t,R.v(0,0,.13))
+            if R.dist(ar.first.p,high)<ar.l1+ar.l2+.035 and R.dist(bl.first.p,high)<bl.l1+bl.l2+.035 then t=high end
+        end
         ar.link=true;bl.link=true;ar.target=t;bl.target=t
         table.insert(links,{a=a,b=b,ar=ar,bl=bl,target=t})
     end
@@ -292,7 +289,7 @@ local function tick(dt:number)
             if not assign() then director:stop("linked formation failed preflight");return end
             cx,cy=0,0;for _,p in ipairs(director.points) do cx+=p.x;cy+=p.y end;cx/=#director.points;cy/=#director.points
             for _,r in ipairs(rigs) do if not solve(r.left) or not solve(r.right) or not batch(r,false,nil) then director:stop("rig solve rejected");return end end
-            stage="contact";acc=0;elapsed=0;host.log("Eight shared grip targets solved; measuring actual contact.")
+            stage="contact";acc=0;elapsed=0;host.log(string.format("%d shared grip targets solved; measuring actual contact.",#rigs))
         end
         return
     end
@@ -390,7 +387,7 @@ local function tick(dt:number)
         -- lock AFTER verifying the native attachment, not only before it.
         suppress(r.h);clearGesture(r.h)
         call("PED::SET_PED_KEEP_TASK","h,b->",r.h,true)
-        attached+=1;attachPhase="attach";host.log(string.format("Attached %d/8; root error %.3f m, heading %.3f rad",attached,dist,err));return
+        attached+=1;attachPhase="attach";host.log(string.format("Attached %d/%d; root error %.3f m, heading %.3f rad",attached,#rigs,dist,err));return
     end
     if stage=="pivot_check" then
         if acc>=.2 then acc=0;for _,r in ipairs(rigs) do if not batch(r,false,nil) then director:stop("pivot check pose failed");return end end end
@@ -405,8 +402,9 @@ local function tick(dt:number)
         motionTime+=math.clamp(dt,0,.12)
         -- Called on every game frame: do not discard accumulated delta at a 20 Hz boundary.
         acc=0;updateCount+=1
-        -- Monotonic rotation with gentle acceleration at each footstep.
-        local angle=motionTime*turnSpeed+.012*math.sin(motionTime/cycleDuration*math.pi*4)
+        -- The Moldovan phrase advances, pauses for inward/back steps, and
+        -- briefly reverses. A single pivot keeps the formation synchronized.
+        local angle=Choreo.angle(activeStyle,motionTime,activeBpm,activeRadius)
                 if not pivot or not exists(pivot) then director:stop("pivot lost during dance");return end
         call("ENTITY::SET_ENTITY_HEADING","h,f32->",pivot,angle%(2*math.pi))
         -- One actor per tick keeps the sweep cheap. Clear any secondary task
@@ -430,17 +428,71 @@ local function tick(dt:number)
         end
     end
 end
+local keys:any={}
+local function pressed(k:number):boolean
+    local down=vise.input.is_down(k)
+    local edge=down and not keys[k];keys[k]=down
+    return edge
+end
 local held=false
+local function menuAction(delta:number)
+    local idle=director.state=="idle" and not pivotRequest
+    if menuRow==1 then
+        if director.state~="idle" then director:stop("manual");reset();menuNote="Hora stopped.";menuOpen=false
+        elseif not idle then menuNote="Previous actors still cleaning up."
+        elseif native.resolve("PED::GET_PED_BONE_COORDS") and host.customReady() then
+            reset();activeStyle=chosenStyle;activeBpm=chosenBpm;activeRadius=Choreo.radius(chosenCount)
+            cycleDuration=Choreo.duration(activeStyle,activeBpm);cycleSamples=activeStyle==1 and 96 or 48
+            director=Core.new(host,{count=chosenCount,radius=activeRadius,forward=math.max(6.5,activeRadius+2.5)})
+            if director:start(true) then menuOpen=false;menuNote="Preparing the circle..." else menuNote="Stand on flat sand, on foot." end
+        else menuNote="Rig API unavailable." end
+    elseif menuRow==5 then menuOpen=false
+    elseif not idle then menuNote="Stop the circle before changing settings."
+    elseif menuRow==2 then chosenCount=math.clamp(chosenCount+delta,4,12)
+    elseif menuRow==3 then chosenStyle=(chosenStyle-1+delta)%2+1;chosenBpm=chosenStyle==1 and 145 or 115
+    elseif menuRow==4 then chosenBpm=math.clamp(chosenBpm+delta*5,90,170) end
+end
 vise.on_tick(function(dt:number)
     if not native.available() then return end
     local down=vise.input.is_down(0x11) and vise.input.is_down(0x10) and vise.input.is_down(0x49)
-    if down and not held then
-        if director.state~="idle" then director:stop("manual");reset()
-        elseif pivotRequest then host.log("Previous pivot request still draining; try again shortly")
-        elseif native.resolve("PED::GET_PED_BONE_COORDS") and host.customReady() then reset();director:start(true)
-        else host.log("Rig API unavailable") end
+    if down and not held then menuOpen=not menuOpen;menuRow=1;menuNote="Select with arrows, Enter to apply." end
+    held=down
+    local up,dn,left,right,enter,back,esc=pressed(0x26),pressed(0x28),pressed(0x25),pressed(0x27),pressed(0x0D),pressed(0x08),pressed(0x1B)
+    if menuOpen then
+        if back or esc then menuOpen=false
+        elseif up then menuRow=(menuRow-2)%5+1
+        elseif dn then menuRow=menuRow%5+1
+        elseif enter then menuAction(1)
+        elseif left and menuRow>=2 and menuRow<=4 then menuAction(-1)
+        elseif right and menuRow>=2 and menuRow<=4 then menuAction(1) end
     end
-    held=down;director:tick(dt);tick(dt)
+    director:tick(dt);tick(dt)
 end)
+if vise.ui and vise.ui.on_hud then
+    vise.ui.on_hud(function()
+        if not menuOpen then return end
+        local w,h=vise.ui.viewport_size();if not w or not h or w<=0 or h<=0 then return end
+        local ui=vise.ui;local scale=math.clamp(h/900,.75,1.25)
+        local x,y=math.max(18,w*.035),math.max(18,h*.07)
+        local width=math.min(w*.58,470*scale);local rh=39*scale;local height=335*scale
+        local function rect(a:number,b:number,c:number,d:number,r:number,g:number,bl:number,alpha:number) ui.draw_rect(a,b,c,d,r,g,bl,alpha,0) end
+        local function txt(a:number,b:number,t:string,r:number,g:number,bl:number) ui.draw_text(a,b,t,r,g,bl,1) end
+        rect(x,y,width,height,.025,.04,.055,.96);rect(x,y,width*.34,4*scale,.06,.36,.83,1)
+        rect(x+width*.34,y,width*.33,4*scale,.98,.80,.10,1);rect(x+width*.67,y,width*.33,4*scale,.87,.10,.20,1)
+        txt(x+16*scale,y+16*scale,"H O R A  /  V I C E  C I T Y",1,.89,.53)
+        txt(x+16*scale,y+41*scale,"DANCE STUDIO  |  v0.6.0",.63,.78,.85)
+        local live=director.state~="idle"
+        local rows={{live and "Opreste hora" or "Porneste hora",live and stage or "START"},{"Dansatori",tostring(chosenCount)},{"Coregrafie",styleNames[chosenStyle]},{"Tempo",tostring(chosenBpm).." BPM"},{"Inchide meniul","BACK"}}
+        for i,row in ipairs(rows) do
+            local ry=y+72*scale+(i-1)*rh
+            if i==menuRow then rect(x+8*scale,ry,width-16*scale,rh-3*scale,.14,.31,.38,.96) end
+            txt(x+18*scale,ry+9*scale,row[1],1,.96,.89)
+            txt(x+width*.40,ry+9*scale,row[2],.97,.80,.40)
+        end
+        txt(x+14*scale,y+height-54*scale,menuNote,.73,.83,.88)
+        txt(x+14*scale,y+height-31*scale,"UP/DOWN select | LEFT/RIGHT change",.67,.75,.80)
+        txt(x+14*scale,y+height-15*scale,"ENTER apply | BACKSPACE close | Ctrl+Shift+I",.67,.75,.80)
+    end)
+end
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload();clearPivot();if pivotRequest then host.release(pivotRequest);pivotRequest=nil end end end)
-host.log("v0.5.3 lively hora ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
+host.log("v0.6.0 Hora Studio ready: Ctrl+Shift+I opens the dance menu. Stop U/H/J first.")

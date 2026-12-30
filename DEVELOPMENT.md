@@ -52,3 +52,8 @@ Live v0.5.1 verified all 8 attachments (root errors 0.095–0.099 m, heading err
 
 ## v0.5.3 lively hora
 Live v0.5.2 user accepted movement and asked for faster, more spirited dance. 32 rotating samples recorded zero gesturing queries, cadence mainly 20–28/s, hand gaps around 0.06–0.19 m mean. Preserve shared pivot and secondary-gesture lock. Increase orbit speed from 0.205 to 0.38 rad/s, shorten two-step cycle from 1.6 to 1.04 s (~115 steps/min), introduce 55% support stance, longer speed-matched lateral swing with 12 cm foot lift and 2.5 cm inward accent. Keep constant contact arm pose and a subtle monotonic rhythmic orbit. Live validation pending.
+
+## v0.6.0 Hora Studio
+User approved gesture lock and requested authentic movement plus a menu. Research sources and limits in docs/HORA-CHOREOGRAPHY.md. Added original four-measure Moldovan-inspired phrase with right/close/right, inward/back foot accents, left/close/left and measured shoulder-height grip; retained upbeat previous style. Ctrl+Shift+I HUD menu controls start/stop, 4–12 dancers, style and tempo; spacing uses constant chord and new minimum radius. Shared pivot and gesture sweep unchanged; live validation pending.
+
+Validation: Luau 0.751 official CLI 11/11 lifecycle tests, 5/5 choreography tests (count, phrase reversal and hold, radial accents, finite bounded periodic feet, monotonic party orbit), compile success, geometry library analyzer clean, Python 5/5 grip geometry tests, strict VISE validator 0 errors/warnings. Actual game validation pending.

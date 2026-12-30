@@ -21,7 +21,7 @@ export type Host = {
 export type Config = { count: number?, radius: number?, forward: number? }
 function M.formation(px: number, py: number, pz: number, heading: number, count: number, radius: number, forward: number): {Point}
     assert(count >= 4 and count <= 12 and count % 1 == 0)
-    assert(radius >= 1.3 and radius <= 4.5)
+    assert(radius >= .75 and radius <= 4.5)
     assert(forward >= radius + 1 and forward <= 12)
     local cx = px - math.sin(heading) * forward
     local cy = py + math.cos(heading) * forward
