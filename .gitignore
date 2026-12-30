@@ -1,0 +1,8 @@
+build/
+build-artifacts/
+local-backups/
+__pycache__/
+*.log
+*.mp4
+*.png
+.env
