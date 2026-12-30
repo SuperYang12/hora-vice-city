@@ -1,5 +1,5 @@
 --!strict
--- Hora hand-contact calibration test v0.3.2-palm-contact.
+-- Hora hand-contact calibration test v0.3.3-idle-lock.
 -- Ctrl+Shift+U: two owned actors only, static measured palm contact calibration.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -120,10 +120,24 @@ local function grip(a:any,b:any): any
     return p
 end
 function host.customReady(): boolean return true end
+-- Disable engine gestures/ambient overlays on our two owned peds only. Keep the
+-- task-driven standing skeleton; do not stop the game's entire animation system.
+local function suppressIdle(h:string):boolean
+    local a=call("PED::SET_PED_CAN_PLAY_AMBIENT_ANIMS","h,b->",h,false)
+    local b=call("PED::SET_PED_CAN_PLAY_GESTURE_ANIMS","h,b,i32->",h,false,0)
+    local c=call("PED::SET_PED_CAN_PLAY_AMBIENT_BASE_ANIMS","h,b->",h,false)
+    call("PED::SET_PED_CAN_ARM_IK","h,b->",h,false)
+    call("PED::SET_PED_CAN_HEAD_IK","h,b->",h,false)
+    call("PED::SET_PED_CAN_USE_AUTO_CONVERSATION_LOOKAT","h,b->",h,false)
+    return a and b and c
+end
 function host.startCustom(h:string): boolean
-    -- Keep native idle posture; no malformed custom clip and no stock dance.
+    -- Once at start only: cancel already-playing idle gestures before standstill.
+    call("TASK::CLEAR_PED_TASKS_IMMEDIATELY","h,b,b->",h,false,true)
+    local locked=suppressIdle(h)
     call("TASK::TASK_STAND_STILL","h,i32->",h,120000)
     call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
+    host.log("Idle/gesture suppression accepted="..tostring(locked))
     return true
 end
 function host.stopCustom(h:string)
@@ -211,6 +225,7 @@ local function sample(dt:number)
     if timer<0.7 or acc<0.36 then return end
     acc=0
     local h1,h2=director.actors[1],director.actors[2]
+    if timer-lastTask>=5 then lastTask=timer;suppressIdle(h1);suppressIdle(h2) end
     local a,b=side(h1,"r"),side(h2,"l")
     if not a or not b then host.log("Bone sampling unavailable; no FK applied.");refused=true;return end
     if not target then
@@ -257,4 +272,4 @@ vise.on_tick(function(dt:number)
     sample(dt)
 end)
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload() end end)
-host.log("v0.3.2 palm-contact pair probe ready: Ctrl+Shift+U. Stop H/J first. Stand on flat sand.")
+host.log("v0.3.3 idle-lock pair probe ready: Ctrl+Shift+U. Stop H/J first. Stand on flat sand.")
