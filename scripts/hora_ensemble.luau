@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.6.1 Hora Studio.
+-- Hora v0.6.2 Hora Studio.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -151,7 +151,7 @@ local styleNames={"Moldoveneasca / Campulung","Petrecere / upbeat"}
 local stage="idle";local elapsed=0;local motionTime=0;local acc=0;local sampleIdx=1;local rounds=0;local report=0;local cx,cy=0,0
 local badGrip=0
 local updateCount=0
-local cycleSamples=64
+local cycleSamples=128
 local cycleDuration=Choreo.duration(activeStyle,activeBpm)
 local pivotPos:any=nil
 local attached=0
@@ -204,27 +204,41 @@ local function cacheSlice():boolean
     end
     return cacheActor>#rigs
 end
+local poseOptions={weight=1,additive=false,ttl_ms=1800}
+local components={"first","mid","last"}
+local function mixInto(out:any,a:any,b:any,t:number)
+    local sign=a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w<0 and -1 or 1
+    local x,y,z,w=a.x*(1-t)+b.x*t*sign,a.y*(1-t)+b.y*t*sign,a.z*(1-t)+b.z*t*sign,a.w*(1-t)+b.w*t*sign
+    local inv=1/math.sqrt(math.max(1e-12,x*x+y*y+z*z+w*w))
+    out.x=x*inv;out.y=y*inv;out.z=z*inv;out.w=w*inv
+end
 local function batch(r:any, neutral:boolean, phase:number?):boolean
-    local bones:any={}
+    if not r.bones then r.bones={} end
+    local bones=r.bones
+    -- Arm references are refreshed after post-attachment regrip, but the
+    -- per-bone map and leg quaternion storage survive every rendering tick.
     for _,c in ipairs({r.left,r.right}) do
-        local q=neutral and {first=c.base[1],mid=c.base[2],last=c.base[3]} or c.solved
-        if not q then return false end
-        bones[c.names[1]]={rot=q.first};bones[c.names[2]]={rot=q.mid};bones[c.names[3]]={rot=q.last}
+        if not neutral and not c.solved then return false end
+        for k,name in ipairs(components) do
+            local bn=c.names[k];if not bones[bn] then bones[bn]={} end
+            bones[bn].rot=neutral and c.base[k] or c.solved[name]
+        end
     end
-    -- Cached rig-space keys plus normalized quaternion interpolation. No live
-    -- limb solver work per game frame; keep foot orientation flat on the sand.
     if phase and r.cycle then
         local k=(phase%1)*cycleSamples;local j=math.floor(k);local t=k-j
         local blend=math.min(1,motionTime/.65)
-        for i,c in ipairs({r.lleg,r.rleg}) do
+        if not r.legs then r.legs={r.lleg,r.rleg} end
+        for i,c in ipairs(r.legs) do
             local a=r.cycle[i][j+1];local b=r.cycle[i][(j+1)%cycleSamples+1]
-            for k2,name in ipairs({"first","mid","last"}) do
-                local q=R.qblend(a[name],b[name],t)
-                bones[c.names[k2]]={rot=blend<1 and R.qblend(c.base[k2],q,blend) or q}
+            for k2,name in ipairs(components) do
+                local bn=c.names[k2]
+                if not bones[bn] then bones[bn]={rot=R.q(0,0,0,1)} end
+                local out=bones[bn].rot;mixInto(out,a[name],b[name],t)
+                if blend<1 then mixInto(out,c.base[k2],out,blend) end
             end
         end
     end
-    local ok,res,why=pcall(vise.anim.pose.set_many,r.h,bones,{weight=1,additive=false,ttl_ms=1800})
+    local ok,res,why=pcall(vise.anim.pose.set_many,r.h,bones,poseOptions)
     if not ok or res==false or res==nil then host.log("Pose batch failed: "..tostring(why or res));return false end
     return true
 end
@@ -501,7 +515,7 @@ local function menuAction(delta:number)
         elseif not idle then menuNote="Previous actors still cleaning up."
         elseif native.resolve("PED::GET_PED_BONE_COORDS") and host.customReady() then
             reset();activeStyle=chosenStyle;activeBpm=chosenBpm;activeRadius=Choreo.radius(chosenCount)
-            cycleDuration=Choreo.duration(activeStyle,activeBpm);cycleSamples=activeStyle==1 and 96 or 48
+            cycleDuration=Choreo.duration(activeStyle,activeBpm);cycleSamples=activeStyle==1 and 128 or 48
             director=Core.new(host,{count=chosenCount,radius=activeRadius,forward=math.max(6.5,activeRadius+2.5)})
             if director:start(true) then menuOpen=false;menuNote="Preparing the circle..." else menuNote="Stand on flat sand, on foot." end
         else menuNote="Rig API unavailable." end
@@ -539,7 +553,7 @@ if vise.ui and vise.ui.on_hud then
         rect(x,y,width,height,.025,.04,.055,.96);rect(x,y,width*.34,4*scale,.06,.36,.83,1)
         rect(x+width*.34,y,width*.33,4*scale,.98,.80,.10,1);rect(x+width*.67,y,width*.33,4*scale,.87,.10,.20,1)
         txt(x+16*scale,y+16*scale,"H O R A  /  V I C E  C I T Y",1,.89,.53)
-        txt(x+16*scale,y+41*scale,"DANCE STUDIO  |  v0.6.1",.63,.78,.85)
+        txt(x+16*scale,y+41*scale,"DANCE STUDIO  |  v0.6.2",.63,.78,.85)
         local live=director.state~="idle"
         local rows={{live and "Opreste hora" or "Porneste hora",live and stage or "START"},{"Dansatori",tostring(chosenCount)},{"Coregrafie",styleNames[chosenStyle]},{"Tempo",tostring(chosenBpm).." BPM"},{"Inchide meniul","BACK"}}
         for i,row in ipairs(rows) do
@@ -554,4 +568,4 @@ if vise.ui and vise.ui.on_hud then
     end)
 end
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload();clearPivot();if pivotRequest then host.release(pivotRequest);pivotRequest=nil end end end)
-host.log("v0.6.1 Hora Studio ready: Ctrl+Shift+I opens the dance menu. Stop U/H/J first.")
+host.log("v0.6.2 Hora Studio ready: Ctrl+Shift+I opens the dance menu. Stop U/H/J first.")

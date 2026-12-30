@@ -60,3 +60,6 @@ Validation: Luau 0.751 official CLI 11/11 lifecycle tests, 5/5 choreography test
 
 ## v0.6.1 post-attachment calibration
 Live v0.6.0 menu successfully spawned 12 dancers. All 12 shared-pivot attachments passed geometry verification (0.126–0.135 m root difference, zero heading error), but contact sample after attaching was 0.158 m mean / 0.612 m max, causing the old fatal gate to remove all actors. Require multiple samples rather than one, recapture the attached arm bases incrementally and re-solve lower grip targets if contact is not accepted, then apply bounded corrections. If calibration still fails, keep the visible formation standing and open the menu instead of deleting it.
+
+## v0.6.2 longer continuous figures
+Live v0.6.1 18.03 second footage showed 12 dancers maintaining a rotating circle but short forward/reverse phrases. User requested longer movement before changes. Double the Moldovan phrase to 16 beats without reducing the chosen tempo; repeat rightward travel, inward/back, and leftward return. Replace per-step stop/start interpolation with continuous Hermite speed across same-direction steps, zero at genuine stops/reversals. Retain pivot and gesture lock; reuse bone pose maps and leg quaternions to reduce allocations in 12-dancer scenes.

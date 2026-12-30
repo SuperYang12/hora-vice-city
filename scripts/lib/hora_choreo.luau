@@ -3,26 +3,44 @@
 -- Hora de la Campulung (6/8, four measures) and traditional hora handholds.
 -- No sampled animation, music or game assets.
 local M={}
-local beats=8
+local beats=16
+-- Extended social-dance phrase: two right/close sequences, two inward/back
+-- accents, two left/close returns. Preserve fast steps, extend directional
+-- travel so the group has time to complete each figure before reversing.
 -- {begin, end, foot (1=left,2=right), tangential root travel, radial landing}
--- Two slow steps; side-close-side; in/back; left-close-left.
 local events={{0,1,2,.26,0},{1,2,1,.26,0},{2,2.66,2,.23,0},
-    {2.66,3,1,.04,0},{3,4,2,.26,0},{4,5,1,0,.15},
-    {5,6,2,0,-.12},{6,6.66,1,-.18,0},{6.66,7,2,-.03,0},{7,8,1,-.18,0}}
-local total=0;for _,e in ipairs(events) do total+=e[4] end
+    {2.66,3,1,.04,0},{3,4,2,.26,0},
+    {4,5,1,.26,0},{5,6,2,.26,0},{6,6.66,1,.23,0},
+    {6.66,7,2,.04,0},{7,8,1,.26,0},
+    {8,9,2,0,.15},{9,10,1,0,-.12},{10,11,2,0,.15},{11,12,1,0,-.12},
+    {12,12.66,2,-.18,0},{12.66,13,1,-.03,0},{13,14,2,-.18,0},
+    {14,14.66,1,-.18,0},{14.66,15,2,-.03,0},{15,16,1,-.18,0}}
+local total=0;local starts={};local speeds={};local slopes={}
+for i,e in ipairs(events) do starts[i]=total;total+=e[4];speeds[i]=e[4]/(e[2]-e[1]) end
+-- Continuous, shape-preserving speeds between adjacent movements. At a real
+-- direction change or stationary accent the velocity reaches zero; otherwise
+-- it flows uninterrupted through the next footfall.
+local function join(a:number,b:number):number
+    if a*b<=0 then return 0 end
+    return 2*a*b/(a+b)
+end
+for i=1,#events do slopes[i]=join(speeds[(i-2)%#events+1],speeds[i]) end
 local function smooth(t:number):number t=math.clamp(t,0,1);return t*t*(3-2*t) end
 local function path(t:number):number
     local cycle=math.floor(t/beats);local localBeat=t-cycle*beats
-    local sum=cycle*total
-    for _,e in ipairs(events) do sum+=e[4]*smooth((localBeat-e[1])/(e[2]-e[1])) end
-    return sum
+    local i=1;while i<#events and localBeat>=events[i][2] do i+=1 end
+    local e=events[i];local span=e[2]-e[1];local u=math.clamp((localBeat-e[1])/span,0,1)
+    local u2,u3=u*u,u*u*u
+    local a,b=starts[i],starts[i]+e[4]
+    local m0,m1=slopes[i]*span,slopes[i%#events+1]*span
+    return cycle*total+(2*u3-3*u2+1)*a+(u3-2*u2+u)*m0+(-2*u3+3*u2)*b+(u3-u2)*m1
 end
 function M.radius(count:number):number
     count=math.clamp(math.floor(count),4,12)
     return 1.133/(2*math.sin(math.pi/count))
 end
 function M.duration(style:number,bpm:number):number
-    return (style==1 and 8 or 2)*60/math.clamp(bpm,90,170)
+    return (style==1 and beats or 2)*60/math.clamp(bpm,90,170)
 end
 function M.angle(style:number,time:number,bpm:number,radius:number):number
     if style==1 then return path(time*math.clamp(bpm,90,170)/60)/radius end

@@ -11,3 +11,6 @@ Moldovenească / Câmpulung: an original eight-beat procedural phrase, alternati
 Petrecere: known v0.5.3 energetic rotating two-step with a selectable tempo.
 
 Studio: Ctrl+Shift+I; arrows to select/change, Enter apply, Backspace/Esc close. Start/stop, 4–12 dancers, two choreography presets and 90–170 BPM. Count determines radius so adjacent centers stay ~1.133 m apart. Editing settings requires stopped circle. Actor and pivot ownership remain tracked.
+
+### v0.6.2 extended phrase
+The Câmpulung-inspired phrase now repeats each directional figure before changing direction (16 beats instead of eight). This is an original social-dance variation, not claimed as the exact historical order. Shape-preserving Hermite trajectory keeps velocity continuous between same-direction footfalls and eases to a stop only at real direction changes.
