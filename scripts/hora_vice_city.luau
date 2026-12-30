@@ -1,10 +1,8 @@
 --!strict
--- Hora de Vice City v0.1.0 - separate opt-in filming scene.
+-- Hora de Vice City v0.2.0 - procedural pose director; separate opt-in filming scene.
 -- Ctrl+Shift+H starts/stops original choreography; Ctrl+Shift+J starts/stops stock dance fallback.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
-local DICT="hora_vice_city"
-local CLIP="hora_opt_in"
 local SCENARIO=0x562CB17D -- catalog: stand_dance_latin_med
 local CAST={
     "0x005EECF9D1881384", "0xB54CFC21ABEA6939", -- vise-validate: model-hash
@@ -78,41 +76,92 @@ function host.remove(h: string)
     call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY","h,b,b->",h,true,true)
     call("ENTITY::DELETE_ENTITY","buf->",b)
 end
-local requested=false
-function host.customReady(): boolean
-    if not vise.anim then return false end
-    local ok,loaded=pcall(vise.anim.has_dict_loaded,DICT)
-    if ok and loaded==true then return true end
-    if not requested then
-        local ex,yes=pcall(vise.anim.dict_exists,DICT)
-        if ex and yes then requested=true;pcall(vise.anim.request_dict,DICT) end
+-- Keep the engine's grounded idle skeleton. Never play the malformed full-body clip.
+-- Add small local rotation deltas to the current pose, with a short expiry.
+local motion: any = {}
+local elapsed=0
+local stepAccumulator=0
+local function q(axis: string, a: number): any
+    local s=math.sin(a * 0.5)
+    return {x=axis=="x" and s or 0, y=axis=="y" and s or 0, z=axis=="z" and s or 0, w=math.cos(a*0.5)}
+end
+local function pose(h: string,t: number): boolean
+    if not vise.anim or not vise.anim.pose or not vise.anim.pose.set_many then return false end
+    local p=2*math.pi*t/2.0
+    local right=math.max(0,math.sin(2*p))
+    local left=math.max(0,-math.sin(2*p))
+    local wave=math.sin(2*p)
+    local sway=math.sin(p)*0.06
+    local bones={
+        skel_l_upperarm={rot=q("z",-0.65+0.07*wave)},
+        skel_r_upperarm={rot=q("z",0.65-0.07*wave)},
+        skel_l_forearm={rot=q("z",-0.18+0.03*wave)},
+        skel_r_forearm={rot=q("z",0.18-0.03*wave)},
+        skel_spine2={rot=q("y",sway)},
+        skel_l_thigh={rot=q("y",0.09+0.08*wave)},
+        skel_r_thigh={rot=q("y",-0.09+0.08*wave)},
+        skel_l_calf={rot=q("x",0.18*left)},
+        skel_r_calf={rot=q("x",0.18*right)},
+        skel_l_foot={rot=q("x",-0.05*left)},
+        skel_r_foot={rot=q("x",-0.05*right)},
+    }
+    local ok,result,why=pcall(vise.anim.pose.set_many,h,bones,{weight=0.85,additive=true,ttl_ms=220})
+    if not ok or result==false or result==nil then
+        if not motion.warned then host.log("Pose batch failed: "..tostring(why or result));motion.warned=true end
+        return false
     end
-    return false
+    return true
+end
+function host.customReady(): boolean
+    return vise.anim~=nil and vise.anim.pose~=nil and type(vise.anim.pose.set_many)=="function"
 end
 function host.startCustom(h: string): boolean
-    if not vise.anim then return false end
-    local ok,result=pcall(vise.anim.play,h,DICT,CLIP,{
-        loop=true, additive=true, secondary=false, blend_in=0.15, blend_out=0.2,
-        rate=1,start_phase=0, auto_request=false, weight=0.70,
-    })
-    return ok and type(result)=="table" and result.status=="playing"
+    local ok,x,y,z=call("ENTITY::GET_ENTITY_COORDS","h,b->v3",h,true)
+    if not ok or type(x)~="number" or type(y)~="number" or type(z)~="number" then return false end
+    motion[h]={x=x,y=y,z=z}
+    return pose(h,0)
 end
 function host.stopCustom(h: string)
-    if vise.anim and exists(h) then pcall(vise.anim.stop,h,DICT,CLIP,0.2) end
+    motion[h]=nil
+    if vise.anim and vise.anim.pose and vise.anim.pose.clear and exists(h) then pcall(vise.anim.pose.clear,h) end
+end
+local function updateMotion(director: any,dt: number)
+    if director.state~="dancing" or director.actualMode~="hora" then elapsed=0;stepAccumulator=0;return end
+    elapsed+=math.clamp(dt,0,0.12);stepAccumulator+=math.clamp(dt,0,0.12)
+    if stepAccumulator<0.05 then return end
+    stepAccumulator=0
+    local cx,cy=0,0
+    for _,p in ipairs(director.points) do cx+=p.x;cy+=p.y end
+    cx/=#director.points;cy/=#director.points
+    -- Step twice, close the feet, pause slightly, then repeat around the circle.
+    -- Bounded periodic motion on the inspected flat sand; never touch ambient peds.
+    local angle=elapsed*0.11+0.035*math.sin(elapsed*math.pi*2)
+    local radius=1.65+0.055*math.sin(elapsed*math.pi)
+    for i,h in ipairs(director.actors) do
+        local base=motion[h]
+        if base and exists(h) then
+            local p=director.points[i]
+            local theta=math.atan2(p.y-cy,p.x-cx)+angle
+            local x,y=cx+radius*math.cos(theta),cy+radius*math.sin(theta)
+            local heading=math.atan2(x-cx,cy-y)%(2*math.pi)
+            call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET","h,v3,b,b,b,f32->",h,x,y,base.z,false,false,false,0.0)
+            call("ENTITY::SET_ENTITY_HEADING","h,f32->",h,heading)
+            if not pose(h,elapsed) then director:stop("procedural pose failed");return end
+        end
+    end
 end
 function host.startStock(h: string): boolean
     local ok=call("TASK::TASK_START_SCENARIO_IN_PLACE_HASH","h,u32,i32,b,u32,f32,b->",h,SCENARIO,-1,false,0,0.0,false)
     return ok
 end
-local director=Core.new(host)
+local director=Core.new(host,{count=8,radius=1.65,forward=6.5})
 local heldH,heldJ=false,false
 local function safe_start(mode: boolean)
     if director.state~="idle" then director:stop("manual"); return end
     for _,n in ipairs({"VISE::_CREATE_PED_TRACKED","VISE::_CREATE_RESULT","VISE::_CREATE_RELEASE","TASK::TASK_START_SCENARIO_IN_PLACE_HASH"}) do
         if not native.resolve(n) then host.log("Required native unavailable: "..n);return end
     end
-    requested=false
-    if mode then host.customReady() end
+    motion={};elapsed=0;stepAccumulator=0
     director:start(mode)
 end
 vise.on_tick(function(dt: number)
@@ -124,11 +173,11 @@ vise.on_tick(function(dt: number)
     if h and not heldH then safe_start(true) elseif j and not heldJ then safe_start(false) end
     heldH,heldJ=h,j
     director:tick(dt)
+    updateMotion(director,dt)
 end)
 vise.on_unload(function(reason)
     if reason~="shutdown" and native.available() then
         director:unload()
-        if requested and vise.anim then pcall(vise.anim.release_dict,DICT) end
     end
 end)
-host.log("Ready: Ctrl+Shift+H (original test), Ctrl+Shift+J (stock circle fallback). Stand on foot on open flat sand.")
+host.log("v0.2.0 Ready: Ctrl+Shift+H (grounded procedural hora), Ctrl+Shift+J (stock baseline). Stand on foot on open flat sand.")

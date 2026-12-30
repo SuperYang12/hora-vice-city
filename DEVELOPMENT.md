@@ -5,3 +5,8 @@
 - Mathematically spaced circle (8 NPCs, default radius 2.25 m, center 6.5 m ahead), per-slot ground preflight, exact tracked request ownership, one pending spawn at once, actor lifecycle cleanup, bounded timeout, leave-scene cleanup.
 - Experimental original additive 4-second eight-count animation, stock scenario fallback, no music and no game assets. Both start/stop paths are non-conflicting Ctrl+Shift hotkeys.
 - 11 offline lifecycle/geometry tests passed; static native/ABI validator clean; custom clip dictionary validates. Visual motion calibration and actual live FPS remain pending, particularly whether the blend and local axes yield the intended hora.
+
+# v0.2.0-procedural
+
+Live capture 277 showed broken full-body bind pose and floating limbs, while 278 showed working stock Latin scenario. Keep original tracked spawn lifecycle; use short-lived additive FK pose batches on natural idle skeleton, no full-body clip. Radius reduced to 1.65 m; small synchronized orbital side step and inward headings. Pose/spacing require in-game calibration. No music, no changes to Cinematic Lyrics.
+
