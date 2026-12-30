@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.5.2 gesture-lock ensemble.
+-- Hora v0.5.3 lively hora.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -145,6 +145,9 @@ local stage="idle";local elapsed=0;local motionTime=0;local acc=0;local sampleId
 local badGrip=0
 local updateCount=0
 local cycleSamples=48
+local cycleDuration=1.04 -- two alternating steps, approximately 115 steps/min
+local turnSpeed=.38 -- constant average orbital velocity in radians/s
+local stanceFraction=.55
 local pivotPos:any=nil
 local attached=0
 local attachPhase="attach"
@@ -179,10 +182,22 @@ local function cacheSlice():boolean
         else
             if not r.cycle then r.cycle={{},{}} end
             local c=cacheLeg==1 and r.lleg or r.rleg
-            local wave=math.sin((cacheKey/cycleSamples)*math.pi*2+(cacheLeg-1)*math.pi)
-            local lift=.058*math.max(0,wave)^1.55
-            local step=.09*wave
-            local goal=R.add(c.last.p,R.add(R.mul(r.tangent,step),R.v(0,0,lift)))
+            -- Alternating lateral swing and planted-foot phase, synchronized
+            -- to the common orbit. Soft inward accent on the lifting step.
+            local phase=(cacheKey/cycleSamples+(cacheLeg-1)*.5)%1
+            local radius=math.sqrt((r.origin.x-cx)^2+(r.origin.y-cy)^2)
+            local halfTravel=math.clamp(radius*turnSpeed*cycleDuration*stanceFraction*.5,.10,.17)
+            local step,lift,inward=0,0,0
+            if phase<stanceFraction then
+                step=halfTravel*(1-2*phase/stanceFraction)
+            else
+                local swing=(phase-stanceFraction)/(1-stanceFraction)
+                local ease=swing*swing*(3-2*swing)
+                local pulse=math.sin(math.pi*swing)
+                step=halfTravel*(2*ease-1)
+                lift=.12*pulse^1.5;inward=.025*pulse
+            end
+            local goal=R.add(c.last.p,R.add(R.add(R.mul(r.tangent,step),R.mul(r.forward,inward)),R.v(0,0,lift)))
             local q=R.limb(c,goal,r.forward,true)
             r.cycle[cacheLeg][cacheKey+1]=q or {first=c.base[1],mid=c.base[2],last=c.base[3]}
             cacheKey+=1
@@ -391,7 +406,7 @@ local function tick(dt:number)
         -- Called on every game frame: do not discard accumulated delta at a 20 Hz boundary.
         acc=0;updateCount+=1
         -- Monotonic rotation with gentle acceleration at each footstep.
-        local angle=motionTime*.205+.012*math.sin(motionTime*math.pi*2)
+        local angle=motionTime*turnSpeed+.012*math.sin(motionTime/cycleDuration*math.pi*4)
                 if not pivot or not exists(pivot) then director:stop("pivot lost during dance");return end
         call("ENTITY::SET_ENTITY_HEADING","h,f32->",pivot,angle%(2*math.pi))
         -- One actor per tick keeps the sweep cheap. Clear any secondary task
@@ -406,7 +421,7 @@ local function tick(dt:number)
         gestureCursor=gestureCursor%#rigs+1
         if gestureCursor==1 then refreshCount+=1 end
         for _,r in ipairs(rigs) do
-            if not batch(r,false,motionTime/1.6) then director:stop("pose rejected during rotation");return end
+            if not batch(r,false,motionTime/cycleDuration) then director:stop("pose rejected during rotation");return end
         end
         if report>=2 then
             local sec=report;report=0;local avg,max=measure();host.log(string.format("Rotating grip mean=%.3f m max=%.3f m cadence=%.1f updates/s gestures=%d",avg,max,updateCount/sec,gestureCount));updateCount=0;gestureCount=0
@@ -428,4 +443,4 @@ vise.on_tick(function(dt:number)
     held=down;director:tick(dt);tick(dt)
 end)
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload();clearPivot();if pivotRequest then host.release(pivotRequest);pivotRequest=nil end end end)
-host.log("v0.5.2 gesture-lock ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
+host.log("v0.5.3 lively hora ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
