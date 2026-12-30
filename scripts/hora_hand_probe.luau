@@ -1,6 +1,6 @@
 --!strict
--- Hora hand-contact calibration test v0.3.1-fk-calibration.
--- Ctrl+Shift+U: two owned actors only, static measured FK calibration.
+-- Hora hand-contact calibration test v0.3.2-palm-contact.
+-- Ctrl+Shift+U: two owned actors only, static measured palm contact calibration.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
 local SCENARIO=0x562CB17D -- catalog: stand_dance_latin_med
@@ -72,6 +72,7 @@ function host.configure(h: string,p: any)
 end
 function host.remove(h: string)
     if not exists(h) then return end
+    call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,false)
     local b=buffer.create(16);buffer.writestring(b,0,h,16)
     call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY","h,b,b->",h,true,true)
     call("ENTITY::DELETE_ENTITY","buf->",b)
@@ -95,7 +96,12 @@ local function side(h:string,which:string): any
     if not shoulder or not elbow or not hand then return nil end
     local reach=dist(shoulder,elbow)+dist(elbow,hand)
     if reach<0.24 or reach>1.3 then return nil end
-    return {shoulder=shoulder,elbow=elbow,hand=hand,reach=reach}
+    local fore=dist(elbow,hand)
+    if fore<0.08 then return nil end
+    -- Bone named hand is the wrist, not the grasp point. Estimate palm center
+    -- from the projected forearm direction instead of overlapping both wrists.
+    local palm=vec(hand.x+(hand.x-elbow.x)*0.075/fore,hand.y+(hand.y-elbow.y)*0.075/fore,hand.z+(hand.z-elbow.z)*0.075/fore)
+    return {shoulder=shoulder,elbow=elbow,hand=hand,palm=palm,reach=reach+0.075}
 end
 local function grip(a:any,b:any): any
     local s1,s2=a.shoulder,b.shoulder
@@ -107,7 +113,7 @@ local function grip(a:any,b:any): any
     local w=(lo+hi)*0.5/d
     local p=vec(s1.x+(s2.x-s1.x)*w,s1.y+(s2.y-s1.y)*w,s1.z+(s2.z-s1.z)*w)
     -- Prefer a slightly lower, natural-looking grip if both arms can reach.
-    for _,lower in ipairs({0.18,0.12,0.06}) do
+    for _,lower in ipairs({0.26,0.18,0.12,0.06}) do
         local q=vec(p.x,p.y,p.z-lower)
         if dist(q,s1)<a.reach-0.02 and dist(q,s2)<b.reach-0.02 then return q end
     end
@@ -116,7 +122,8 @@ end
 function host.customReady(): boolean return true end
 function host.startCustom(h:string): boolean
     -- Keep native idle posture; no malformed custom clip and no stock dance.
-    call("TASK::TASK_STAND_STILL","h,i32->",h,60000)
+    call("TASK::TASK_STAND_STILL","h,i32->",h,120000)
+    call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
     return true
 end
 function host.stopCustom(h:string)
@@ -129,6 +136,7 @@ local held=false
 -- world coordinates after applying additive local rotations on the idle pose.
 local timer,acc,report=0,0,0
 local target:any=nil
+local lastTask=0
 local baseline:number?=nil
 local refused=false
 local done=false
@@ -150,8 +158,19 @@ local function apply(h:string,which:string,v:any):boolean
     if not ok or result==false or result==nil then host.log("Pose batch rejected: "..tostring(msg or result));return false end
     return true
 end
+local function cost(arm:any,p:any):number
+    local s,e=arm.shoulder,arm.elbow
+    local d=dist(s,p)
+    local crossing=0
+    if d>0.01 then
+        local projection=((e.x-s.x)*(p.x-s.x)+(e.y-s.y)*(p.y-s.y)+(e.z-s.z)*(p.z-s.z))/d
+        crossing=math.max(0,projection-d+0.06)
+    end
+    local high=math.max(0,e.z-s.z+0.065)
+    return dist(arm.palm,p)+1.4*crossing+0.40*high
+end
 local function newCalibration(h:string,which:string,loss:number):any
-    return {h=h,which=which,best={0,0,0,0,0,0},loss=loss,axis=1,sign=1,round=1,step=0.36,settle=false,trial=nil,finished=false}
+    return {h=h,which=which,best={0,0,0,0,0,0},loss=loss,axis=1,sign=1,round=1,step=0.36,settle=false,trial=nil,finished=false,drift=0}
 end
 local function nextTrial(c:any)
     if c.loss<0.045 or c.round>5 then c.finished=true;return end
@@ -160,9 +179,17 @@ local function nextTrial(c:any)
     c.trial[c.axis]=math.clamp(c.trial[c.axis]+c.sign*c.step,-limit,limit)
     c.settle=true
 end
-local function advance(c:any,position:any):boolean
-    local loss=dist(position,target)
-    if c.finished then return apply(c.h,c.which,c.best) end
+local function advance(c:any,arm:any):boolean
+    local loss=cost(arm,target)
+    if c.finished then
+        -- Idle animation can shift the optimum. Resume small local corrections
+        -- only after repeated misses rather than holding a stale historical pose.
+        if dist(arm.palm,target)>0.105 then c.drift+=1 else c.drift=0 end
+        if c.drift>=3 then
+            c.finished=false;c.axis=1;c.sign=1;c.round=1;c.step=0.16;c.loss=loss;c.settle=false;c.drift=0
+            host.log(c.which.." arm drift detected; resuming palm calibration")
+        else return apply(c.h,c.which,c.best) end
+    end
     if c.settle then
         local accepted=loss<c.loss-0.007
         if accepted then c.best=copy(c.trial);c.loss=loss;c.axis+=1;c.sign=1
@@ -178,7 +205,7 @@ local function advance(c:any,position:any):boolean
     return apply(c.h,c.which,c.finished and c.best or c.trial)
 end
 local function sample(dt:number)
-    if director.state~="dancing" then timer=0;acc=0;report=0;target=nil;baseline=nil;refused=false;done=false;calibrations={};return end
+    if director.state~="dancing" then timer=0;acc=0;report=0;target=nil;baseline=nil;refused=false;done=false;calibrations={};lastTask=0;return end
     if #director.actors~=2 or refused then return end
     timer+=math.clamp(dt,0,0.15);acc+=math.clamp(dt,0,0.15);report+=math.clamp(dt,0,0.15)
     if timer<0.7 or acc<0.36 then return end
@@ -187,22 +214,23 @@ local function sample(dt:number)
     local a,b=side(h1,"r"),side(h2,"l")
     if not a or not b then host.log("Bone sampling unavailable; no FK applied.");refused=true;return end
     if not target then
-        local p=grip(a,b);baseline=dist(a.hand,b.hand)
-        host.log(string.format("Baseline hand gap=%.3f m; arm reach=%.3f/%.3f m; shoulder gap=%.3f m",baseline,a.reach,b.reach,dist(a.shoulder,b.shoulder)))
+        local p=grip(a,b);baseline=dist(a.palm,b.palm)
+        host.log(string.format("Baseline palm gap=%.3f m; arm reach=%.3f/%.3f m; shoulder gap=%.3f m",baseline,a.reach,b.reach,dist(a.shoulder,b.shoulder)))
         if not p then host.log("No shared reachable grip; repositioning required.");refused=true;return end
         target=p
         local poseAvailable=vise.anim and vise.anim.pose and vise.anim.pose.is_available
         if poseAvailable then local ok,result=pcall(poseAvailable);host.log("Pose service available="..tostring(ok and result)) end
-        calibrations={newCalibration(h1,"r",dist(a.hand,target)),newCalibration(h2,"l",dist(b.hand,target))}
+        calibrations={newCalibration(h1,"r",cost(a,target)),newCalibration(h2,"l",cost(b,target))}
         host.log("FK calibration begins: measuring both wrists after each joint correction.")
     end
-    if not advance(calibrations[1],a.hand) or not advance(calibrations[2],b.hand) then
+    if not advance(calibrations[1],a) or not advance(calibrations[2],b) then
         host.log("FK calibration refused; stopping the probe, no stock fallback.");refused=true;return
     end
     if report>=1.8 then
         report=0
-        host.log(string.format("Measured gap=%.3f m errors=%.3f/%.3f best=%.3f/%.3f",dist(a.hand,b.hand),dist(a.hand,target),dist(b.hand,target),calibrations[1].loss,calibrations[2].loss))
+        host.log(string.format("Palm gap=%.3f m errors=%.3f/%.3f best=%.3f/%.3f",dist(a.palm,b.palm),dist(a.palm,target),dist(b.palm,target),calibrations[1].loss,calibrations[2].loss))
     end
+    if not calibrations[1].finished or not calibrations[2].finished then done=false end
     if not done and calibrations[1].finished and calibrations[2].finished then
         done=true;host.log(string.format("FK calibration finished. Best target errors %.3f/%.3f. Hold pose until U.",calibrations[1].loss,calibrations[2].loss))
     end
@@ -217,7 +245,7 @@ vise.on_tick(function(dt:number)
             if px and py and pz and hd and director:start(true) then
                 local cx,cy=px-math.sin(hd)*5.5,py+math.cos(hd)*5.5
                 -- Same heading, side by side; right hand of left actor faces left hand of right actor.
-                local dx,dy=math.cos(hd)*0.55,math.sin(hd)*0.55
+                local dx,dy=math.cos(hd)*0.50,math.sin(hd)*0.50
                 director.points={{x=cx-dx,y=cy-dy,z=pz,heading=hd},{x=cx+dx,y=cy+dy,z=pz,heading=hd}}
                 director.index=1
                 host.log("Pair calibration started; no other actor will be modified.")
@@ -229,4 +257,4 @@ vise.on_tick(function(dt:number)
     sample(dt)
 end)
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload() end end)
-host.log("v0.3.1 measured FK pair probe ready: Ctrl+Shift+U. Stop H/J first. Stand on flat sand.")
+host.log("v0.3.2 palm-contact pair probe ready: Ctrl+Shift+U. Stop H/J first. Stand on flat sand.")

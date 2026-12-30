@@ -16,3 +16,6 @@ Separate Ctrl+Shift+U static pair. Measure native wrist/shoulder positions and c
 
 ## v0.3.1 measured FK pair probe
 Live v0.3.0 baseline gap 0.582 m; best late sample 0.445 m and two target errors 0.454/0.389 m. IK null-target and slot approach did not deliver contact. Replace with bounded measured coordinate descent of two upper-arm/forearm additive quaternions, retaining natural base pose. Cap rotations, clear owned overrides on stop, no guessed native IK calls. Live validation pending.
+
+## v0.3.2 palm-contact probe
+Live v0.3.1 best measured wrist gap 0.110 m; screenshot demonstrated arm reach but forearms overlapped, and holding a stale optimum produced drift. Target estimated palm centers instead of wrist bones, add cost for a crossing/high elbow, reduce pair center spacing from 1.10 to 1.00 m, freeze only owned diagnostic actors, resume small corrections on persistent drift. No changes to the main circle or other mods.
