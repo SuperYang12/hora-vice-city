@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.6.0 Hora Studio.
+-- Hora v0.6.1 Hora Studio.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -161,6 +161,10 @@ local attachDegrees=false
 local stageAge=0
 local gestureCursor=1
 local gestureCount=0
+local regripIdx=1
+local regripRounds=0
+local regripRetry=0
+local regripGood=0
 local refreshCount=0
 local function clearPivot()
     if pivot and exists(pivot) then host.remove(pivot) end
@@ -241,7 +245,7 @@ local function palm(r:any,c:any):any
     local d=R.unit(R.sub(h,e));if not d then return nil end;return R.add(h,R.mul(d,.07))
 end
 local links:any={}
-local function assign():boolean
+local function assign(raiseHands:boolean?):boolean
     links={}
     for i=1,#rigs do
         local a,b=rigs[i],rigs[i%#rigs+1]
@@ -252,7 +256,7 @@ local function assign():boolean
         if not t then host.log("Grip unreachable for pair "..i);return false end
         -- Traditional shoulder-height handhold, only when both actual arm
         -- lengths leave a comfortable reach margin. Keep the low fallback.
-        if activeStyle==1 then
+        if activeStyle==1 and raiseHands~=false then
             local high=R.add(t,R.v(0,0,.13))
             if R.dist(ar.first.p,high)<ar.l1+ar.l2+.035 and R.dist(bl.first.p,high)<bl.l1+bl.l2+.035 then t=high end
         end
@@ -275,7 +279,7 @@ local function measure(): (number,number)
     end
     return sum/#links,max
 end
-local function reset() clearPivot();stageAge=0;gestureCursor=1;gestureCount=0;refreshCount=0;stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
+local function reset() clearPivot();stageAge=0;gestureCursor=1;gestureCount=0;refreshCount=0;regripIdx=1;regripRounds=0;regripRetry=0;regripGood=0;stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
 local function tick(dt:number)
     if director.state~="dancing" then if stage~="idle" then reset() end;drainPivot();return end
     elapsed+=math.clamp(dt,0,.15);acc+=math.clamp(dt,0,.15);report+=math.clamp(dt,0,.15);stageAge+=math.clamp(dt,0,.15)
@@ -358,7 +362,7 @@ local function tick(dt:number)
         if not pivot or not exists(pivot) then director:stop("pivot lost");return end
         if acc>=.2 then acc=0;for _,r in ipairs(rigs) do if not batch(r,false,nil) then director:stop("attachment pose failed");return end end end
         local r=rigs[attached+1]
-        if not r then stage="pivot_check";stageAge=0;acc=0;return end
+        if not r then stage="pivot_check";stageAge=0;acc=0;regripGood=0;regripRounds=0;return end
         if attachPhase=="attach" then
             local dx,dy,dz=r.origin.x-pivotPos.x,r.origin.y-pivotPos.y,r.origin.z-pivotPos.z
             local yaw=attachDegrees and math.deg(r.heading) or r.heading
@@ -390,12 +394,67 @@ local function tick(dt:number)
         attached+=1;attachPhase="attach";host.log(string.format("Attached %d/%d; root error %.3f m, heading %.3f rad",attached,#rigs,dist,err));return
     end
     if stage=="pivot_check" then
-        if acc>=.2 then acc=0;for _,r in ipairs(rigs) do if not batch(r,false,nil) then director:stop("pivot check pose failed");return end end end
+        if acc<.35 then return end;acc=0
+        for _,r in ipairs(rigs) do if not batch(r,false,nil) then director:stop("pivot check pose failed");return end end
         if stageAge<.8 then return end
         local avg,max=measure();host.log(string.format("Shared pivot grip mean=%.3f m max=%.3f m",avg,max))
-        if avg>.20 or max>.45 then director:stop("pivot grip rejected");return end
-        stage="rotate";motionTime=0;acc=0;badGrip=0;updateCount=0;report=0;gestureCursor=1;gestureCount=0;refreshCount=0
-        host.log("All actors verified on shared pivot; single-transform rotation started.");return
+        regripRounds+=1
+        if avg<.16 and max<.33 then regripGood+=1 end
+        if regripGood>=2 then
+            stage="rotate";motionTime=0;acc=0;badGrip=0;updateCount=0;report=0;gestureCursor=1;gestureCount=0;refreshCount=0
+            host.log("All actors verified on shared pivot; single-transform rotation started.");return
+        end
+        if regripRounds>=4 then
+            stage="pivot_regrip";stageAge=0;acc=0;regripIdx=1;regripRetry=0
+            host.log("Pivot preserved; recapturing actual attached shoulder bases before retrying contact.")
+        end
+        return
+    end
+    if stage=="pivot_regrip" then
+        if acc<.12 then return end;acc=0
+        local r=rigs[regripIdx]
+        if r then
+            suppress(r.h);clearGesture(r.h)
+            local left,right=chain(r.h,"l",false),chain(r.h,"r",false)
+            -- Keep the solved previous pose alive while scanning the others.
+            if not batch(r,false,nil) then director:stop("regrip pose refresh failed");return end
+            if left and right then r.scannedLeft=left;r.scannedRight=right;regripIdx+=1;regripRetry=0
+            else regripRetry+=1 end
+            if regripRetry>=3 then stage="hold";menuNote="Could not recalibrate; stop and retry.";menuOpen=true;host.log("Holding visible circle; attached bone scan unavailable.");return end
+            -- Refresh every other actor while the slower scan progresses.
+            if regripIdx%3==0 then for _,other in ipairs(rigs) do if other~=r and not batch(other,false,nil) then director:stop("scan refresh failed");return end end end
+            return
+        end
+        for _,other in ipairs(rigs) do other.oldLeft=other.left;other.oldRight=other.right;other.left=other.scannedLeft;other.right=other.scannedRight end
+        local previousLinks=links
+        local solved=assign(false)
+        if solved then for _,other in ipairs(rigs) do if not solve(other.left) or not solve(other.right) then solved=false;break end end end
+        if not solved then
+            for _,other in ipairs(rigs) do other.left=other.oldLeft;other.right=other.oldRight end;links=previousLinks
+            stage="hold";menuNote="Grip unreachable; stop and try again.";menuOpen=true;host.log("Holding visible circle after regrip solve refused.");return
+        end
+        for _,other in ipairs(rigs) do if not batch(other,false,nil) then director:stop("attached regrip batch rejected");return end end
+        stage="pivot_calibrate";acc=0;regripRounds=0;regripGood=0;host.log("Attached shoulder geometry solved; calibrating actual palm gap.");return
+    end
+    if stage=="pivot_calibrate" then
+        if acc<.45 then return end;acc=0
+        local avg,max=measure();host.log(string.format("Attached grip recalibration %d: mean=%.3f m max=%.3f m",regripRounds,avg,max))
+        if avg<.17 and max<.38 then regripGood+=1 else regripGood=0 end
+        if regripGood>=2 then
+            stage="rotate";motionTime=0;acc=0;badGrip=0;updateCount=0;report=0;gestureCursor=1;gestureCount=0;refreshCount=0
+            host.log("Recalibrated shared pivot; single-transform rotation started.");return
+        end
+        if regripRounds>=6 then stage="hold";menuNote="Grip still unstable; stop and retry.";menuOpen=true;host.log("Holding visible circle after final contact check; no deletion.");return end
+        for _,l in ipairs(links) do
+            if l.p and l.q then for _,c in ipairs({l.ar,l.bl}) do
+                local actual=c==l.ar and l.p or l.q
+                local delta=R.mul(R.sub(l.target,actual),.30)
+                local corr=R.add(c.correction or R.v(0,0,0),delta);local n=R.norm(corr)
+                c.correction=n>.16 and R.mul(corr,.16/n) or corr
+            end end
+        end
+        for _,r in ipairs(rigs) do if not solve(r.left) or not solve(r.right) or not batch(r,false,nil) then director:stop("attached calibration rejected");return end end
+        regripRounds+=1;return
     end
     if stage=="hold" then if acc>=.5 then acc=0;for _,r in ipairs(rigs) do batch(r,false,nil) end end;return end
     if stage=="rotate" then
@@ -480,7 +539,7 @@ if vise.ui and vise.ui.on_hud then
         rect(x,y,width,height,.025,.04,.055,.96);rect(x,y,width*.34,4*scale,.06,.36,.83,1)
         rect(x+width*.34,y,width*.33,4*scale,.98,.80,.10,1);rect(x+width*.67,y,width*.33,4*scale,.87,.10,.20,1)
         txt(x+16*scale,y+16*scale,"H O R A  /  V I C E  C I T Y",1,.89,.53)
-        txt(x+16*scale,y+41*scale,"DANCE STUDIO  |  v0.6.0",.63,.78,.85)
+        txt(x+16*scale,y+41*scale,"DANCE STUDIO  |  v0.6.1",.63,.78,.85)
         local live=director.state~="idle"
         local rows={{live and "Opreste hora" or "Porneste hora",live and stage or "START"},{"Dansatori",tostring(chosenCount)},{"Coregrafie",styleNames[chosenStyle]},{"Tempo",tostring(chosenBpm).." BPM"},{"Inchide meniul","BACK"}}
         for i,row in ipairs(rows) do
@@ -495,4 +554,4 @@ if vise.ui and vise.ui.on_hud then
     end)
 end
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload();clearPivot();if pivotRequest then host.release(pivotRequest);pivotRequest=nil end end end)
-host.log("v0.6.0 Hora Studio ready: Ctrl+Shift+I opens the dance menu. Stop U/H/J first.")
+host.log("v0.6.1 Hora Studio ready: Ctrl+Shift+I opens the dance menu. Stop U/H/J first.")
