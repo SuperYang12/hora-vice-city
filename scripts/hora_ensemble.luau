@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.4.3 side-step ensemble.
+-- Hora v0.4.4 stabilized ensemble.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -117,21 +117,34 @@ local function suppress(h:string)
     call("PED::SET_PED_CAN_ARM_IK","h,b->",h,false)
     call("PED::SET_PED_CAN_HEAD_IK","h,b->",h,false)
     call("PED::SET_PED_CAN_USE_AUTO_CONVERSATION_LOOKAT","h,b->",h,false)
+    -- Explicitly suppress competing automatic leg solves and physics on our
+    -- eight actors only. Mode zero is a live-calibration hypothesis.
+    call("PED::SET_PED_LEG_IK_MODE","h,i32->",h,0)
+    call("PED::SET_PED_CAN_RAGDOLL","h,b->",h,false)
 end
 function host.customReady():boolean return vise.anim~=nil and vise.anim.pose~=nil and type(vise.anim.pose.set_many)=="function" end
 function host.startCustom(h:string):boolean
     call("TASK::CLEAR_PED_TASKS_IMMEDIATELY","h,b,b->",h,false,true);suppress(h)
-    call("TASK::TASK_STAND_STILL","h,i32->",h,600000);call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
+    call("TASK::TASK_STAND_STILL","h,i32->",h,600000)
+    call("PED::SET_PED_KEEP_TASK","h,b->",h,true)
+    call("ENTITY::SET_ENTITY_COLLISION","h,b,b,b->",h,false,false,false)
+    call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
     return true
 end
 function host.stopCustom(h:string)
     if vise.anim and vise.anim.pose and vise.anim.pose.clear_all and exists(h) then pcall(vise.anim.pose.clear_all,h) end
-    if exists(h) then call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,false) end
+    if exists(h) then
+        call("ENTITY::SET_ENTITY_COLLISION","h,b,b,b->",h,true,true,false)
+        call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,false)
+    end
 end
 function host.startStock(h:string):boolean return false end
 local director=Core.new(host,{count=8,radius=1.48,forward=6.5})
 local stage="idle";local elapsed=0;local motionTime=0;local acc=0;local sampleIdx=1;local rounds=0;local report=0;local cx,cy=0,0
 local badGrip=0
+local clockTarget=0
+local softDt=1/30
+local maxFrameDt=0
 local updateCount=0
 local cycleSamples=48
 local cycleDuration=1.6
@@ -177,27 +190,45 @@ local function cacheSlice():boolean
     end
     return cacheActor>#rigs
 end
+local poseOptions={weight=1,additive=false,ttl_ms=1800}
+local components={"first","mid","last"}
+-- Reuse the requested pose table and its quaternions. The hot path creates
+-- no per-bone tables and avoids a second blend after startup.
+local function blendInto(out:any,a:any,b:any,t:number)
+    local sign=a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w<0 and -1 or 1
+    local x,y,z,w=a.x*(1-t)+b.x*t*sign,a.y*(1-t)+b.y*t*sign,a.z*(1-t)+b.z*t*sign,a.w*(1-t)+b.w*t*sign
+    local inv=1/math.sqrt(math.max(1e-12,x*x+y*y+z*z+w*w))
+    out.x=x*inv;out.y=y*inv;out.z=z*inv;out.w=w*inv
+end
 local function batch(r:any, neutral:boolean, phase:number?):boolean
-    local bones:any={}
-    for _,c in ipairs({r.left,r.right}) do
-        local q=neutral and {first=c.base[1],mid=c.base[2],last=c.base[3]} or c.solved
-        if not q then return false end
-        bones[c.names[1]]={rot=q.first};bones[c.names[2]]={rot=q.mid};bones[c.names[3]]={rot=q.last}
+    if not r.bones then
+        r.bones={};r.arms={r.left,r.right};r.legs={r.lleg,r.rleg}
+        for _,c in ipairs(r.arms) do
+            for _,name in ipairs(c.names) do r.bones[name]={rot=R.q(0,0,0,1)} end
+        end
     end
-    -- Cached rig-space keys plus normalized quaternion interpolation. No live
-    -- limb solver work per game frame; keep foot orientation flat on the sand.
+    local bones=r.bones
+    for _,c in ipairs(r.arms) do
+        if not neutral and not c.solved then return false end
+        for k,name in ipairs(components) do
+            bones[c.names[k]].rot=neutral and c.base[k] or c.solved[name]
+        end
+    end
     if phase and r.cycle then
         local k=(phase%1)*cycleSamples;local j=math.floor(k);local t=k-j
         local blend=math.min(1,motionTime/.65)
-        for i,c in ipairs({r.lleg,r.rleg}) do
+        for i,c in ipairs(r.legs) do
             local a=r.cycle[i][j+1];local b=r.cycle[i][(j+1)%cycleSamples+1]
-            for k2,name in ipairs({"first","mid","last"}) do
-                local q=R.qblend(a[name],b[name],t)
-                bones[c.names[k2]]={rot=R.qblend(c.base[k2],q,blend)}
+            for k2,name in ipairs(components) do
+                local bn=c.names[k2]
+                if not bones[bn] then bones[bn]={rot=R.q(0,0,0,1)} end
+                local out=bones[bn].rot
+                blendInto(out,a[name],b[name],t)
+                if blend<1 then blendInto(out,c.base[k2],out,blend) end
             end
         end
     end
-    local ok,res,why=pcall(vise.anim.pose.set_many,r.h,bones,{weight=1,additive=false,ttl_ms=1800})
+    local ok,res,why=pcall(vise.anim.pose.set_many,r.h,bones,poseOptions)
     if not ok or res==false or res==nil then host.log("Pose batch failed: "..tostring(why or res));return false end
     return true
 end
@@ -246,7 +277,7 @@ local function measure(): (number,number)
     end
     return sum/#links,max
 end
-local function reset() stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
+local function reset() stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0;clockTarget=0;softDt=1/30;maxFrameDt=0 end
 local function tick(dt:number)
     if director.state~="dancing" then if stage~="idle" then reset() end;return end
     elapsed+=math.clamp(dt,0,.15);acc+=math.clamp(dt,0,.15);report+=math.clamp(dt,0,.15)
@@ -293,14 +324,20 @@ local function tick(dt:number)
             end
         end
         if complete then
-            stage="rotate";motionTime=0;acc=0;badGrip=0;updateCount=0;report=0
+            stage="rotate";motionTime=0;clockTarget=0;softDt=1/30;maxFrameDt=0;acc=0;badGrip=0;updateCount=0;report=0
             host.log("Step cache complete; per-frame ring motion started.")
         end
         return
     end
     if stage=="hold" then if acc>=.5 then acc=0;for _,r in ipairs(rigs) do if not batch(r,false,r.cycle and motionTime/cycleDuration or nil) then director:stop("hold pose refresh failed");return end end end;return end
     if stage=="rotate" then
-        motionTime+=math.clamp(dt,0,.12)
+        -- Smooth sudden frame-time changes, with bounded catch-up to the
+        -- shared real-time clock. One monotonic phase drives every actor.
+        local delta=math.clamp(dt,0,.12)
+        clockTarget+=delta;maxFrameDt=math.max(maxFrameDt,delta)
+        softDt+=.28*(delta-softDt)
+        local error=clockTarget-motionTime
+        motionTime+=math.clamp(softDt+.22*error,0,math.min(.09,math.max(0,error+.015)))
         -- Called on every game frame: do not discard accumulated delta at a 20 Hz boundary.
         acc=0;updateCount+=1
         -- Monotonic rotation with gentle acceleration at each footstep.
@@ -308,12 +345,12 @@ local function tick(dt:number)
         local co,si=math.cos(angle),math.sin(angle)
         for _,r in ipairs(rigs) do
             local dx,dy=r.origin.x-cx,r.origin.y-cy
-            call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET","h,v3,b,b,b,f32->",r.h,cx+co*dx-si*dy,cy+si*dx+co*dy,r.origin.z,false,false,false,0.0)
+            call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET","h,v3,b,b,b,f32->",r.h,cx+co*dx-si*dy,cy+si*dx+co*dy,r.origin.z,true,false,false,0.0)
             call("ENTITY::SET_ENTITY_HEADING","h,f32->",r.h,(r.heading+angle)%(2*math.pi))
             if not batch(r,false,motionTime/cycleDuration) then director:stop("pose rejected during rotation");return end
         end
         if report>=2 then
-            local sec=report;report=0;local avg,max=measure();host.log(string.format("Rotating grip mean=%.3f m max=%.3f m cadence=%.1f updates/s",avg,max,updateCount/sec));updateCount=0
+            local sec=report;report=0;local avg,max=measure();host.log(string.format("Rotating grip mean=%.3f m max=%.3f m cadence=%.1f updates/s max_dt=%.1f ms",avg,max,updateCount/sec,maxFrameDt*1000));updateCount=0;maxFrameDt=0
             if avg>.33 or max>1.0 then badGrip+=1 else badGrip=0 end
             if badGrip>=3 then stage="hold";host.log("Ring paused: persistent grip drift beyond tolerance.") end
         end
@@ -331,4 +368,4 @@ vise.on_tick(function(dt:number)
     held=down;director:tick(dt);tick(dt)
 end)
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload() end end)
-host.log("v0.4.3 side-step ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
+host.log("v0.4.4 stabilized ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
