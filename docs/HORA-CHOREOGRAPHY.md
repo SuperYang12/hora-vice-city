@@ -14,3 +14,6 @@ Studio: Ctrl+Shift+I; arrows to select/change, Enter apply, Backspace/Esc close.
 
 ### v0.6.2 extended phrase
 The Câmpulung-inspired phrase now repeats each directional figure before changing direction (16 beats instead of eight). This is an original social-dance variation, not claimed as the exact historical order. Shape-preserving Hermite trajectory keeps velocity continuous between same-direction footfalls and eases to a stop only at real direction changes.
+
+### v0.6.3 balanced directions
+Eight beats right, four beats of inward/back foot accents, eight beats left; return distance is about 96% of the forward distance. This user-directed original variation balances the two sides.

@@ -3,7 +3,7 @@
 -- Hora de la Campulung (6/8, four measures) and traditional hora handholds.
 -- No sampled animation, music or game assets.
 local M={}
-local beats=16
+local beats=20
 -- Extended social-dance phrase: two right/close sequences, two inward/back
 -- accents, two left/close returns. Preserve fast steps, extend directional
 -- travel so the group has time to complete each figure before reversing.
@@ -13,8 +13,10 @@ local events={{0,1,2,.26,0},{1,2,1,.26,0},{2,2.66,2,.23,0},
     {4,5,1,.26,0},{5,6,2,.26,0},{6,6.66,1,.23,0},
     {6.66,7,2,.04,0},{7,8,1,.26,0},
     {8,9,2,0,.15},{9,10,1,0,-.12},{10,11,2,0,.15},{11,12,1,0,-.12},
-    {12,12.66,2,-.18,0},{12.66,13,1,-.03,0},{13,14,2,-.18,0},
-    {14,14.66,1,-.18,0},{14.66,15,2,-.03,0},{15,16,1,-.18,0}}
+    {12,13,2,-.25,0},{13,14,1,-.25,0},{14,14.66,2,-.22,0},
+    {14.66,15,1,-.04,0},{15,16,2,-.25,0},
+    {16,17,1,-.25,0},{17,18,2,-.25,0},{18,18.66,1,-.22,0},
+    {18.66,19,2,-.04,0},{19,20,1,-.25,0}}
 local total=0;local starts={};local speeds={};local slopes={}
 for i,e in ipairs(events) do starts[i]=total;total+=e[4];speeds[i]=e[4]/(e[2]-e[1]) end
 -- Continuous, shape-preserving speeds between adjacent movements. At a real

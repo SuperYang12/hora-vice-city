@@ -63,3 +63,6 @@ Live v0.6.0 menu successfully spawned 12 dancers. All 12 shared-pivot attachment
 
 ## v0.6.2 longer continuous figures
 Live v0.6.1 18.03 second footage showed 12 dancers maintaining a rotating circle but short forward/reverse phrases. User requested longer movement before changes. Double the Moldovan phrase to 16 beats without reducing the chosen tempo; repeat rightward travel, inward/back, and leftward return. Replace per-step stop/start interpolation with continuous Hermite speed across same-direction steps, zero at genuine stops/reversals. Retain pivot and gesture lock; reuse bone pose maps and leg quaternions to reduce allocations in 12-dancer scenes.
+
+## v0.6.3 balanced direction
+User requested longer leftward travel after v0.6.2. Extend leftward segment from 4 to 8 beats, matching rightward duration; left tangential distance is 2.02 m versus 2.10 m rightward, retaining gradual net progression instead of a short recoil. 20-beat phrase, 144 sampled keys, bounded 12-key preparation slices. Preserve hand and pivot behavior.
