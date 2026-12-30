@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.6.3 Hora Studio.
+-- Hora v0.6.4 Hora Studio.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -154,6 +154,7 @@ local updateCount=0
 local cycleSamples=144
 local cycleDuration=Choreo.duration(activeStyle,activeBpm)
 local pivotPos:any=nil
+local pivotBias:any=R.v(0,0,0)
 local attached=0
 local attachPhase="attach"
 local attachWait=0
@@ -168,7 +169,7 @@ local regripGood=0
 local refreshCount=0
 local function clearPivot()
     if pivot and exists(pivot) then host.remove(pivot) end
-    pivot=nil;pivotPos=nil;attached=0;attachWait=0;attachPhase="attach";attachDegrees=false
+    pivot=nil;pivotPos=nil;pivotBias=R.v(0,0,0);attached=0;attachWait=0;attachPhase="attach";attachDegrees=false
 end
 -- Cancelled requests still drain until the exact owned object is returned.
 local function drainPivot()
@@ -293,6 +294,19 @@ local function measure(): (number,number)
     end
     return sum/#links,max
 end
+local function restoreFormation(reason:string)
+    host.log("Restoring original standing circle: "..reason)
+    for _,r in ipairs(rigs) do
+        if exists(r.h) then
+            call("ENTITY::DETACH_ENTITY","h,b,b->",r.h,true,true)
+            call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET","h,v3,b,b,b,f32->",r.h,r.origin.x,r.origin.y,r.origin.z,false,false,false,0)
+            call("ENTITY::SET_ENTITY_HEADING","h,f32->",r.h,r.heading)
+            call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",r.h,true)
+            suppress(r.h);clearGesture(r.h);batch(r,false,nil)
+        end
+    end
+    clearPivot();stage="hold";acc=0;menuOpen=true;menuNote="Pivot calibration failed. Stop and retry."
+end
 local function reset() clearPivot();stageAge=0;gestureCursor=1;gestureCount=0;refreshCount=0;regripIdx=1;regripRounds=0;regripRetry=0;regripGood=0;stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
 local function tick(dt:number)
     if director.state~="dancing" then if stage~="idle" then reset() end;drainPivot();return end
@@ -378,11 +392,12 @@ local function tick(dt:number)
         local r=rigs[attached+1]
         if not r then stage="pivot_check";stageAge=0;acc=0;regripGood=0;regripRounds=0;return end
         if attachPhase=="attach" then
-            local dx,dy,dz=r.origin.x-pivotPos.x,r.origin.y-pivotPos.y,r.origin.z-pivotPos.z
+            if not r.attachBias then r.attachBias=pivotBias;r.attachRetries=0 end
+            local dx,dy,dz=r.origin.x-pivotPos.x+r.attachBias.x,r.origin.y-pivotPos.y+r.attachBias.y,r.origin.z-pivotPos.z+r.attachBias.z
             local yaw=attachDegrees and math.deg(r.heading) or r.heading
             call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",r.h,false)
             local ok=call("ENTITY::ATTACH_ENTITY_TO_ENTITY","h,h,i32,v3,v3,b,b,b,b,i32->",r.h,pivot,-1,dx,dy,dz,0,0,yaw,false,false,false,true,2)
-            if not ok then director:stop("attachment native rejected");return end
+            if not ok then restoreFormation("attachment native rejected");return end
             attachPhase="verify";attachWait=0;return
         end
         attachWait+=math.clamp(dt,0,.15);if attachWait<.22 then return end
@@ -391,6 +406,20 @@ local function tick(dt:number)
         local oa,yes=call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",r.h,pivot)
         local dist=(op and type(x)=="number" and type(y)=="number" and type(z)=="number") and R.dist(R.v(x,y,z),r.origin) or math.huge
         local err=(oh and type(hd)=="number") and math.abs((hd-r.heading+math.pi)%(2*math.pi)-math.pi) or math.huge
+        -- Native attachment offsets are measured relative to the parent
+        -- skeleton origin, not necessarily GET_ENTITY_COORDS. Measure the
+        -- resulting error, compensate it, and retry within strict bounds.
+        if oa and yes==true and err<=.28 and dist>.055 and dist<=.55 and r.attachRetries<2 then
+            local delta=R.sub(r.origin,R.v(x,y,z));local bias=R.add(r.attachBias,delta)
+            if R.norm(bias)<=.55 then
+                r.attachBias=bias;r.attachRetries+=1
+                host.log(string.format("Attachment %d offset correction %d: dx=%.3f dy=%.3f dz=%.3f",attached+1,r.attachRetries,delta.x,delta.y,delta.z))
+                call("ENTITY::DETACH_ENTITY","h,b,b->",r.h,true,true)
+                call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET","h,v3,b,b,b,f32->",r.h,r.origin.x,r.origin.y,r.origin.z,false,false,false,0)
+                call("ENTITY::SET_ENTITY_HEADING","h,f32->",r.h,r.heading)
+                attachPhase="attach";return
+            end
+        end
         if not oa or yes~=true or dist>.20 or err>.28 then
             host.log(string.format("Attachment %d rejected: attached=%s pos=%.3f heading=%.3f",attached+1,tostring(yes),dist,err))
             if attached==0 and not attachDegrees and oa and yes==true and dist<=.20 then
@@ -399,8 +428,11 @@ local function tick(dt:number)
                 call("ENTITY::SET_ENTITY_HEADING","h,f32->",r.h,r.heading)
                 attachDegrees=true;attachPhase="attach";return
             end
-            director:stop("pivot did not preserve formation; no dance forced");return
+            restoreFormation("pivot did not preserve formation");return
         end
+        -- Seed subsequent actors with the measured parent-origin correction.
+        -- Per-actor calibration still validates each individual attachment.
+        if attached==0 or dist<.075 then pivotBias=r.attachBias end
         -- Attachment creation may reactivate ambient behaviour. Reapply the
         -- lock AFTER verifying the native attachment, not only before it.
         suppress(r.h);clearGesture(r.h)
@@ -553,7 +585,7 @@ if vise.ui and vise.ui.on_hud then
         rect(x,y,width,height,.025,.04,.055,.96);rect(x,y,width*.34,4*scale,.06,.36,.83,1)
         rect(x+width*.34,y,width*.33,4*scale,.98,.80,.10,1);rect(x+width*.67,y,width*.33,4*scale,.87,.10,.20,1)
         txt(x+16*scale,y+16*scale,"H O R A  /  V I C E  C I T Y",1,.89,.53)
-        txt(x+16*scale,y+41*scale,"DANCE STUDIO  |  v0.6.3",.63,.78,.85)
+        txt(x+16*scale,y+41*scale,"DANCE STUDIO  |  v0.6.4",.63,.78,.85)
         local live=director.state~="idle"
         local rows={{live and "Opreste hora" or "Porneste hora",live and stage or "START"},{"Dansatori",tostring(chosenCount)},{"Coregrafie",styleNames[chosenStyle]},{"Tempo",tostring(chosenBpm).." BPM"},{"Inchide meniul","BACK"}}
         for i,row in ipairs(rows) do
@@ -568,4 +600,4 @@ if vise.ui and vise.ui.on_hud then
     end)
 end
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload();clearPivot();if pivotRequest then host.release(pivotRequest);pivotRequest=nil end end end)
-host.log("v0.6.3 Hora Studio ready: Ctrl+Shift+I opens the dance menu. Stop U/H/J first.")
+host.log("v0.6.4 Hora Studio ready: Ctrl+Shift+I opens the dance menu. Stop U/H/J first.")

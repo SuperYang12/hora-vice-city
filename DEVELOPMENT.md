@@ -66,3 +66,6 @@ Live v0.6.1 18.03 second footage showed 12 dancers maintaining a rotating circle
 
 ## v0.6.3 balanced direction
 User requested longer leftward travel after v0.6.2. Extend leftward segment from 4 to 8 beats, matching rightward duration; left tangential distance is 2.02 m versus 2.10 m rightward, retaining gradual net progression instead of a short recoil. 20-beat phrase, 144 sampled keys, bounded 12-key preparation slices. Preserve hand and pivot behavior.
+
+## v0.6.4 measured pivot offset compensation
+Live v0.6.3: 12 rig captures and initial grip succeeded; attachment 1 was confirmed true with correct heading but root distance 0.265 m, exceeding old 0.20 m validation gate. The parent skeleton origin can differ from its entity position. Measure the three-component error and retry up to twice with bounded corrected attachment offsets; propagate the first validated correction as the next actor seed while keeping individual verification. If a valid attachment cannot be recovered, detach only owned actors, restore their original ring transforms, preserve standing pose, remove the invisible pivot and display the menu. No silent group deletion.
