@@ -31,3 +31,6 @@ Live v0.4.0 showed eight dancers visibly connected and rotating in a 3.6 s OBS c
 
 ## v0.4.2 budget-safe preparation
 Live v0.4.1 achieved 0.043 m mean and 0.061 m max estimated palm separation, then VISE stopped its tick callback: 120,000-step execution budget exceeded during all-actor step key generation. Expiring 1800 ms pose overrides explained hands dropping. Replaced monolithic 768 limb solves with at most eight per callback; refresh linked arms every 200 ms during preparation and start rotation only after all keys exist. Cache cursors reset on stop. Live retest pending.
+
+## v0.4.3 lateral footwork
+Live v0.4.2 recording (3.6 s) shows persistent visible hand contact and orbital movement; 45 consecutive two-second samples were mostly 0.059–0.081 m mean / 0.118–0.143 m max estimated palm separation before late drift. Measured update cadence varied 14.7–29.9/s. No execution-budget error. Further work: alternate stance and swing with 56% stance, 0.10–0.16 m half-travel tied to orbit speed and 0.11 m foot lift. Extend standstill task duration to 10 minutes to reduce potential expiration during extended takes. Keep original contact solution, bounded cache and hold pose. Visual footwork and long-duration stability require live verification.
