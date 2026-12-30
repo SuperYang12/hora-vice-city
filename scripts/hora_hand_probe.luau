@@ -1,6 +1,6 @@
 --!strict
--- Hora hand-contact calibration test v0.3.0-probe.
--- Ctrl+Shift+U: two owned actors only, static arm IK probe.
+-- Hora hand-contact calibration test v0.3.1-fk-calibration.
+-- Ctrl+Shift+U: two owned actors only, static measured FK calibration.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
 local SCENARIO=0x562CB17D -- catalog: stand_dance_latin_med
@@ -116,55 +116,103 @@ end
 function host.customReady(): boolean return true end
 function host.startCustom(h:string): boolean
     -- Keep native idle posture; no malformed custom clip and no stock dance.
-    call("TASK::TASK_STAND_STILL","h,i32->",h,15000)
+    call("TASK::TASK_STAND_STILL","h,i32->",h,60000)
     return true
 end
-function host.stopCustom(h:string) end
+function host.stopCustom(h:string)
+    if vise.anim and vise.anim.pose and vise.anim.pose.clear_all and exists(h) then pcall(vise.anim.pose.clear_all,h) end
+end
 function host.startStock(h:string): boolean return false end
 local director=Core.new(host,{count=4,radius=1.65,forward=6.5})
 local held=false
+-- Bounded feedback-based coordinate descent. It measures the actual wrist in
+-- world coordinates after applying additive local rotations on the idle pose.
 local timer,acc,report=0,0,0
 local target:any=nil
 local baseline:number?=nil
 local refused=false
-local nullEntity=string.rep("\0",16)
-local function ik(h:string,slot:number,p:any): boolean
-    local ok=call("PED::SET_PED_CAN_ARM_IK","h,b->",h,true)
-    if not ok then return false end
-    -- Optional target entity is null; world-space offset semantics are experimental.
-    return call("PED::SET_IK_TARGET","h,i32,h,i32,v3,i32,i32,i32->",h,slot,nullEntity,-1,p.x,p.y,p.z,0,-1,-1)
+local done=false
+local calibrations:any={}
+local function copy(t:any):any return {t[1],t[2],t[3],t[4],t[5],t[6]} end
+local function quat(x:number,y:number,z:number):any
+    local cx,sx=math.cos(x/2),math.sin(x/2)
+    local cy,sy=math.cos(y/2),math.sin(y/2)
+    local cz,sz=math.cos(z/2),math.sin(z/2)
+    return {x=sx*cy*cz-cx*sy*sz,y=cx*sy*cz+sx*cy*sz,z=cx*cy*sz-sx*sy*cz,w=cx*cy*cz+sx*sy*sz}
+end
+local function apply(h:string,which:string,v:any):boolean
+    if not vise.anim or not vise.anim.pose or type(vise.anim.pose.set_many)~="function" then return false end
+    local bones={
+        ["skel_"..which.."_upperarm"]={rot=quat(v[1],v[2],v[3])},
+        ["skel_"..which.."_forearm"]={rot=quat(v[4],v[5],v[6])},
+    }
+    local ok,result,msg=pcall(vise.anim.pose.set_many,h,bones,{weight=1,additive=true,ttl_ms=900})
+    if not ok or result==false or result==nil then host.log("Pose batch rejected: "..tostring(msg or result));return false end
+    return true
+end
+local function newCalibration(h:string,which:string,loss:number):any
+    return {h=h,which=which,best={0,0,0,0,0,0},loss=loss,axis=1,sign=1,round=1,step=0.36,settle=false,trial=nil,finished=false}
+end
+local function nextTrial(c:any)
+    if c.loss<0.045 or c.round>5 then c.finished=true;return end
+    c.trial=copy(c.best)
+    local limit=c.axis<=3 and 1.35 or 1.1
+    c.trial[c.axis]=math.clamp(c.trial[c.axis]+c.sign*c.step,-limit,limit)
+    c.settle=true
+end
+local function advance(c:any,position:any):boolean
+    local loss=dist(position,target)
+    if c.finished then return apply(c.h,c.which,c.best) end
+    if c.settle then
+        local accepted=loss<c.loss-0.007
+        if accepted then c.best=copy(c.trial);c.loss=loss;c.axis+=1;c.sign=1
+        elseif c.sign==1 then c.sign=-1
+        else c.axis+=1;c.sign=1 end
+        if c.axis>6 then
+            host.log(string.format("%s arm iteration %d: best %.3f m",c.which,c.round,c.loss))
+            c.axis=1;c.round+=1;c.step*=0.68
+        end
+        c.settle=false
+    end
+    nextTrial(c)
+    return apply(c.h,c.which,c.finished and c.best or c.trial)
 end
 local function sample(dt:number)
-    if director.state~="dancing" then timer=0;acc=0;report=0;target=nil;baseline=nil;refused=false;return end
+    if director.state~="dancing" then timer=0;acc=0;report=0;target=nil;baseline=nil;refused=false;done=false;calibrations={};return end
     if #director.actors~=2 or refused then return end
     timer+=math.clamp(dt,0,0.15);acc+=math.clamp(dt,0,0.15);report+=math.clamp(dt,0,0.15)
-    if timer<0.7 or acc<0.12 then return end
+    if timer<0.7 or acc<0.36 then return end
     acc=0
     local h1,h2=director.actors[1],director.actors[2]
     local a,b=side(h1,"r"),side(h2,"l")
-    if not a or not b then host.log("Bone sampling unavailable; no IK applied.");refused=true;return end
+    if not a or not b then host.log("Bone sampling unavailable; no FK applied.");refused=true;return end
     if not target then
         local p=grip(a,b);baseline=dist(a.hand,b.hand)
         host.log(string.format("Baseline hand gap=%.3f m; arm reach=%.3f/%.3f m; shoulder gap=%.3f m",baseline,a.reach,b.reach,dist(a.shoulder,b.shoulder)))
         if not p then host.log("No shared reachable grip; repositioning required.");refused=true;return end
         target=p
-        host.log(string.format("Shared target %.3f %.3f %.3f; testing slots R=3 and L=2 (unverified)",p.x,p.y,p.z))
-        if not ik(h1,3,p) or not ik(h2,2,p) then host.log("IK call refused; no blind retries.");refused=true;return end
-    elseif timer<11 then
-        if not ik(h1,3,target) or not ik(h2,2,target) then host.log("IK call refused after start.");refused=true;return end
+        local poseAvailable=vise.anim and vise.anim.pose and vise.anim.pose.is_available
+        if poseAvailable then local ok,result=pcall(poseAvailable);host.log("Pose service available="..tostring(ok and result)) end
+        calibrations={newCalibration(h1,"r",dist(a.hand,target)),newCalibration(h2,"l",dist(b.hand,target))}
+        host.log("FK calibration begins: measuring both wrists after each joint correction.")
     end
-    if report>=0.9 then
+    if not advance(calibrations[1],a.hand) or not advance(calibrations[2],b.hand) then
+        host.log("FK calibration refused; stopping the probe, no stock fallback.");refused=true;return
+    end
+    if report>=1.8 then
         report=0
-        host.log(string.format("Grip gap=%.3f m target errors=%.3f/%.3f; baseline=%.3f",dist(a.hand,b.hand),dist(a.hand,target),dist(b.hand,target),baseline or 0))
+        host.log(string.format("Measured gap=%.3f m errors=%.3f/%.3f best=%.3f/%.3f",dist(a.hand,b.hand),dist(a.hand,target),dist(b.hand,target),calibrations[1].loss,calibrations[2].loss))
     end
-    if timer>=12 then host.log("Probe complete; press U to remove the pair.");refused=true end
+    if not done and calibrations[1].finished and calibrations[2].finished then
+        done=true;host.log(string.format("FK calibration finished. Best target errors %.3f/%.3f. Hold pose until U.",calibrations[1].loss,calibrations[2].loss))
+    end
 end
 vise.on_tick(function(dt:number)
     if not native.available() then return end
     local down=vise.input.is_down(0x11) and vise.input.is_down(0x10) and vise.input.is_down(0x55)
     if down and not held then
         if director.state~="idle" then director:stop("manual")
-        elseif native.resolve("PED::SET_IK_TARGET") and native.resolve("PED::SET_PED_CAN_ARM_IK") and native.resolve("ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE") then
+        elseif native.resolve("ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE") and vise.anim and vise.anim.pose and type(vise.anim.pose.set_many)=="function" then
             local px,py,pz,hd=host.player()
             if px and py and pz and hd and director:start(true) then
                 local cx,cy=px-math.sin(hd)*5.5,py+math.cos(hd)*5.5
@@ -174,11 +222,11 @@ vise.on_tick(function(dt:number)
                 director.index=1
                 host.log("Pair calibration started; no other actor will be modified.")
             end
-        else host.log("Required IK or position native unavailable.") end
+        else host.log("Required FK or position service unavailable.") end
     end
     held=down
     director:tick(dt)
     sample(dt)
 end)
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload() end end)
-host.log("v0.3.0 pair probe ready: Ctrl+Shift+U. Stop H/J first. Stand on flat sand.")
+host.log("v0.3.1 measured FK pair probe ready: Ctrl+Shift+U. Stop H/J first. Stand on flat sand.")

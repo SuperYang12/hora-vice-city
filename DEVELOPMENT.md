@@ -13,3 +13,6 @@ Live capture 277 showed broken full-body bind pose and floating limbs, while 278
 
 ## v0.3.0 pair probe
 Separate Ctrl+Shift+U static pair. Measure native wrist/shoulder positions and common reach, test hypothesized arm IK slots with documented 11-cell ABI and log actual gap/errors. Never silently play stock dance. In-game verification pending.
+
+## v0.3.1 measured FK pair probe
+Live v0.3.0 baseline gap 0.582 m; best late sample 0.445 m and two target errors 0.454/0.389 m. IK null-target and slot approach did not deliver contact. Replace with bounded measured coordinate descent of two upper-arm/forearm additive quaternions, retaining natural base pose. Cap rotations, clear owned overrides on stop, no guessed native IK calls. Live validation pending.
