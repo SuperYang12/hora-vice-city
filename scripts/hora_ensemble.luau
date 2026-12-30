@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.4.1 frame-paced ensemble.
+-- Hora v0.4.2 budget-safe ensemble.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -134,21 +134,32 @@ local stage="idle";local elapsed=0;local motionTime=0;local acc=0;local sampleId
 local badGrip=0
 local updateCount=0
 local cycleSamples=48
-local function cacheCycle(r:any)
-    if not r.lleg or not r.rleg then return end
-    r.cycle={}
-    for i,c in ipairs({r.lleg,r.rleg}) do
-        local frames={}
-        for k=0,cycleSamples-1 do
-            local wave=math.sin((k/cycleSamples)*math.pi*2+(i-1)*math.pi)
+-- VISE permits 120k VM steps per callback. Build at most eight keys
+-- per tick, with persistent cursors and regular contact refreshes.
+local cacheActor,cacheLeg,cacheKey=1,1,0
+local function cacheSlice():boolean
+    for _=1,8 do
+        local r=rigs[cacheActor]
+        if not r then return true end
+        if not r.lleg or not r.rleg then
+            cacheActor+=1;cacheLeg=1;cacheKey=0
+        else
+            if not r.cycle then r.cycle={{},{}} end
+            local c=cacheLeg==1 and r.lleg or r.rleg
+            local wave=math.sin((cacheKey/cycleSamples)*math.pi*2+(cacheLeg-1)*math.pi)
             local lift=.058*math.max(0,wave)^1.55
             local step=.09*wave
             local goal=R.add(c.last.p,R.add(R.mul(r.tangent,step),R.v(0,0,lift)))
             local q=R.limb(c,goal,r.forward,true)
-            frames[k+1]=q or {first=c.base[1],mid=c.base[2],last=c.base[3]}
+            r.cycle[cacheLeg][cacheKey+1]=q or {first=c.base[1],mid=c.base[2],last=c.base[3]}
+            cacheKey+=1
+            if cacheKey>=cycleSamples then
+                cacheKey=0;cacheLeg+=1
+                if cacheLeg>2 then cacheLeg=1;cacheActor+=1 end
+            end
         end
-        r.cycle[i]=frames
     end
+    return cacheActor>#rigs
 end
 local function batch(r:any, neutral:boolean, phase:number?):boolean
     local bones:any={}
@@ -219,7 +230,7 @@ local function measure(): (number,number)
     end
     return sum/#links,max
 end
-local function reset() stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0 end
+local function reset() stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
 local function tick(dt:number)
     if director.state~="dancing" then if stage~="idle" then reset() end;return end
     elapsed+=math.clamp(dt,0,.15);acc+=math.clamp(dt,0,.15);report+=math.clamp(dt,0,.15)
@@ -241,8 +252,7 @@ local function tick(dt:number)
         if acc<.45 then return end;acc=0
         local avg,max=measure();host.log(string.format("Grip validation %d: mean=%.3f m max=%.3f m",rounds,avg,max))
         if avg<.18 and max<.33 then
-            for _,r in ipairs(rigs) do cacheCycle(r) end
-            stage="rotate";motionTime=0;acc=0;badGrip=0;updateCount=0;report=0;host.log("Grip gate passed; cached step cycle and per-frame ring motion started.");return
+            stage="cache";acc=0;cacheActor=1;cacheLeg=1;cacheKey=0;host.log("Grip gate passed; preparing step keys in bounded slices while maintaining contact.");return
         end
         if rounds>=6 or avg>.65 then stage="hold";host.log("Grip validation below acceptance; holding still rather than hiding failure.");return end
         for _,l in ipairs(links) do
@@ -257,6 +267,20 @@ local function tick(dt:number)
         end
         for _,r in ipairs(rigs) do if not solve(r.left) or not solve(r.right) or not batch(r,false,nil) then director:stop("rig correction rejected");return end end
         rounds+=1;return
+    end
+    if stage=="cache" then
+        local complete=cacheSlice()
+        if acc>=.20 or complete then
+            acc=0
+            for _,r in ipairs(rigs) do
+                if not batch(r,false,nil) then director:stop("contact refresh failed");return end
+            end
+        end
+        if complete then
+            stage="rotate";motionTime=0;acc=0;badGrip=0;updateCount=0;report=0
+            host.log("Step cache complete; per-frame ring motion started.")
+        end
+        return
     end
     if stage=="hold" then if acc>=.5 then acc=0;for _,r in ipairs(rigs) do batch(r,false,nil) end end;return end
     if stage=="rotate" then
@@ -291,4 +315,4 @@ vise.on_tick(function(dt:number)
     held=down;director:tick(dt);tick(dt)
 end)
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload() end end)
-host.log("v0.4.1 frame-paced ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
+host.log("v0.4.2 budget-safe ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")

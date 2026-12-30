@@ -28,3 +28,6 @@ Replaces guessing absolute clip values with measured bone-local coordinate bases
 
 ## v0.4.1 frame pacing
 Live v0.4.0 showed eight dancers visibly connected and rotating in a 3.6 s OBS clip; common mean grip gaps 0.06–0.09 m, occasional drift. Clip had 108 encoded frames at 30 fps (80 retained by coarse duplicate filtering, not a direct FPS measure). Fixed 20 Hz accumulator discards remainder at 30 Hz; update transform/pose every game tick, cache 48 interpolated footstep keys per actor, preserve sole orientation, use monotonic rotation and a short leg blend. Avoid false pause from one transient sample; log effective updates/s. No audio or game material added.
+
+## v0.4.2 budget-safe preparation
+Live v0.4.1 achieved 0.043 m mean and 0.061 m max estimated palm separation, then VISE stopped its tick callback: 120,000-step execution budget exceeded during all-actor step key generation. Expiring 1800 ms pose overrides explained hands dropping. Replaced monolithic 768 limb solves with at most eight per callback; refresh linked arms every 200 ms during preparation and start rotation only after all keys exist. Cache cursors reset on stop. Live retest pending.
