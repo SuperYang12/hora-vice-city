@@ -10,3 +10,6 @@
 
 Live capture 277 showed broken full-body bind pose and floating limbs, while 278 showed working stock Latin scenario. Keep original tracked spawn lifecycle; use short-lived additive FK pose batches on natural idle skeleton, no full-body clip. Radius reduced to 1.65 m; small synchronized orbital side step and inward headings. Pose/spacing require in-game calibration. No music, no changes to Cinematic Lyrics.
 
+
+## v0.3.0 pair probe
+Separate Ctrl+Shift+U static pair. Measure native wrist/shoulder positions and common reach, test hypothesized arm IK slots with documented 11-cell ABI and log actual gap/errors. Never silently play stock dance. In-game verification pending.
