@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.5.1 tracked-pivot ensemble.
+-- Hora v0.5.2 gesture-lock ensemble.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -119,11 +119,19 @@ local function suppress(h:string)
     call("PED::SET_PED_CAN_ARM_IK","h,b->",h,false)
     call("PED::SET_PED_CAN_HEAD_IK","h,b->",h,false)
     call("PED::SET_PED_CAN_USE_AUTO_CONVERSATION_LOOKAT","h,b->",h,false)
+    call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",h,true)
+end
+local function clearGesture(h:string)
+    -- Cancel secondary animations without clearing the attachment's primary
+    -- task, which may detach an actor if removed indiscriminately.
+    call("TASK::CLEAR_PED_SECONDARY_TASK","h->",h)
 end
 function host.customReady():boolean return vise.anim~=nil and vise.anim.pose~=nil and type(vise.anim.pose.set_many)=="function" end
 function host.startCustom(h:string):boolean
     call("TASK::CLEAR_PED_TASKS_IMMEDIATELY","h,b,b->",h,false,true);suppress(h)
-    call("TASK::TASK_STAND_STILL","h,i32->",h,120000);call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
+    clearGesture(h)
+    call("TASK::TASK_STAND_STILL","h,i32->",h,600000);call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
+    call("ENTITY::SET_ENTITY_LOD_DIST","h,i32->",h,100)
     return true
 end
 function host.stopCustom(h:string)
@@ -143,6 +151,9 @@ local attachPhase="attach"
 local attachWait=0
 local attachDegrees=false
 local stageAge=0
+local gestureCursor=1
+local gestureCount=0
+local refreshCount=0
 local function clearPivot()
     if pivot and exists(pivot) then host.remove(pivot) end
     pivot=nil;pivotPos=nil;attached=0;attachWait=0;attachPhase="attach";attachDegrees=false
@@ -252,7 +263,7 @@ local function measure(): (number,number)
     end
     return sum/#links,max
 end
-local function reset() clearPivot();stageAge=0;stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
+local function reset() clearPivot();stageAge=0;gestureCursor=1;gestureCount=0;refreshCount=0;stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
 local function tick(dt:number)
     if director.state~="dancing" then if stage~="idle" then reset() end;drainPivot();return end
     elapsed+=math.clamp(dt,0,.15);acc+=math.clamp(dt,0,.15);report+=math.clamp(dt,0,.15);stageAge+=math.clamp(dt,0,.15)
@@ -360,6 +371,10 @@ local function tick(dt:number)
             end
             director:stop("pivot did not preserve formation; no dance forced");return
         end
+        -- Attachment creation may reactivate ambient behaviour. Reapply the
+        -- lock AFTER verifying the native attachment, not only before it.
+        suppress(r.h);clearGesture(r.h)
+        call("PED::SET_PED_KEEP_TASK","h,b->",r.h,true)
         attached+=1;attachPhase="attach";host.log(string.format("Attached %d/8; root error %.3f m, heading %.3f rad",attached,dist,err));return
     end
     if stage=="pivot_check" then
@@ -367,7 +382,7 @@ local function tick(dt:number)
         if stageAge<.8 then return end
         local avg,max=measure();host.log(string.format("Shared pivot grip mean=%.3f m max=%.3f m",avg,max))
         if avg>.20 or max>.45 then director:stop("pivot grip rejected");return end
-        stage="rotate";motionTime=0;acc=0;badGrip=0;updateCount=0;report=0
+        stage="rotate";motionTime=0;acc=0;badGrip=0;updateCount=0;report=0;gestureCursor=1;gestureCount=0;refreshCount=0
         host.log("All actors verified on shared pivot; single-transform rotation started.");return
     end
     if stage=="hold" then if acc>=.5 then acc=0;for _,r in ipairs(rigs) do batch(r,false,nil) end end;return end
@@ -379,11 +394,22 @@ local function tick(dt:number)
         local angle=motionTime*.205+.012*math.sin(motionTime*math.pi*2)
                 if not pivot or not exists(pivot) then director:stop("pivot lost during dance");return end
         call("ENTITY::SET_ENTITY_HEADING","h,f32->",pivot,angle%(2*math.pi))
+        -- One actor per tick keeps the sweep cheap. Clear any secondary task
+        -- even when the gesturing query is false (other idle layers exist).
+        local lock=rigs[gestureCursor]
+        if lock and exists(lock.h) then
+            local ok,gesturing=call("PED::IS_PED_GESTURING","h->b",lock.h)
+            if ok and gesturing==true then gestureCount+=1 end
+            clearGesture(lock.h)
+            if refreshCount%2==0 then suppress(lock.h) end
+        end
+        gestureCursor=gestureCursor%#rigs+1
+        if gestureCursor==1 then refreshCount+=1 end
         for _,r in ipairs(rigs) do
             if not batch(r,false,motionTime/1.6) then director:stop("pose rejected during rotation");return end
         end
         if report>=2 then
-            local sec=report;report=0;local avg,max=measure();host.log(string.format("Rotating grip mean=%.3f m max=%.3f m cadence=%.1f updates/s",avg,max,updateCount/sec));updateCount=0
+            local sec=report;report=0;local avg,max=measure();host.log(string.format("Rotating grip mean=%.3f m max=%.3f m cadence=%.1f updates/s gestures=%d",avg,max,updateCount/sec,gestureCount));updateCount=0;gestureCount=0
             if avg>.33 or max>1.0 then badGrip+=1 else badGrip=0 end
             if badGrip>=3 then stage="hold";host.log("Ring paused: persistent grip drift beyond tolerance.") end
         end
@@ -402,4 +428,4 @@ vise.on_tick(function(dt:number)
     held=down;director:tick(dt);tick(dt)
 end)
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload();clearPivot();if pivotRequest then host.release(pivotRequest);pivotRequest=nil end end end)
-host.log("v0.5.1 tracked-pivot ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
+host.log("v0.5.2 gesture-lock ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")

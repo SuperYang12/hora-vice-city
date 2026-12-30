@@ -46,3 +46,6 @@ Live v0.4.5 initially reduced palm gaps to ~0.058–0.104 m mean but drifted sha
 
 ## v0.5.1 tracked pivot model
 Live v0.5.0 measured 0.022 m mean / 0.036 m maximum estimated palm separation, but the sample object request did not complete and the safety gate cleaned up the dancers. Switch to a ninth exact tracked ped using one of the known successful cast models, with no visibility or active AI, freeze/collision off, and the same attachment geometry validation. Log request status and elapsed time.
+
+## v0.5.2 attached actor gesture lock
+Live v0.5.1 verified all 8 attachments (root errors 0.095–0.099 m, heading error 0.000 rad) and sustained single-pivot rotation; user liked movement but observed scratching/hand gestures. The original suppression preceded attachment creation and may be reset by it. Reassert ambient/arm/head/event restrictions after each successful attachment, clear secondary tasks explicitly without clearing primary attachment tasks, and sweep one actor per tick. Track gesture query counts, hold LOD distance 100 m and extend standstill timer. ABI reference: ViceHook same-build catalog CLEAR_PED_SECONDARY_TASK and IS_PED_GESTURING, plus installed VISE hash-name list. Need in-game check; late large bone-read drift remains separate.
