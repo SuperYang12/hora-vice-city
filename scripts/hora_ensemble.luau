@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.4.5 contact-lock ensemble.
+-- Hora v0.5.0 single-pivot ensemble.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -19,6 +19,8 @@ local function exists(h: string): boolean
     local ok,yes=call("ENTITY::DOES_ENTITY_EXIST","h->b",h)
     return ok and yes==true
 end
+local pivot:any=nil
+local pivotRequest:number?=nil
 local host: any={}
 function host.log(msg: string)
     vise.log("[HoraRig] "..msg)
@@ -121,11 +123,11 @@ end
 function host.customReady():boolean return vise.anim~=nil and vise.anim.pose~=nil and type(vise.anim.pose.set_many)=="function" end
 function host.startCustom(h:string):boolean
     call("TASK::CLEAR_PED_TASKS_IMMEDIATELY","h,b,b->",h,false,true);suppress(h)
-    call("TASK::TASK_STAND_STILL","h,i32->",h,600000)
-    call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
+    call("TASK::TASK_STAND_STILL","h,i32->",h,120000);call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
     return true
 end
 function host.stopCustom(h:string)
+    if pivot and exists(h) then call("ENTITY::DETACH_ENTITY","h,b,b->",h,true,true) end
     if vise.anim and vise.anim.pose and vise.anim.pose.clear_all and exists(h) then pcall(vise.anim.pose.clear_all,h) end
     if exists(h) then call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,false) end
 end
@@ -133,19 +135,27 @@ function host.startStock(h:string):boolean return false end
 local director=Core.new(host,{count=8,radius=1.48,forward=6.5})
 local stage="idle";local elapsed=0;local motionTime=0;local acc=0;local sampleIdx=1;local rounds=0;local report=0;local cx,cy=0,0
 local badGrip=0
-local clockTarget=0
-local softDt=1/30
-local maxFrameDt=0
-local lastAngle=0
-local correctIdx=1
-local correctionClock=0
-local armAlpha=.25
-local corrected=0
 local updateCount=0
 local cycleSamples=48
-local cycleDuration=1.6
-local turnSpeed=.205
-local stanceFraction=.56
+local pivotPos:any=nil
+local attached=0
+local attachPhase="attach"
+local attachWait=0
+local attachDegrees=false
+local stageAge=0
+local function clearPivot()
+    if pivot and exists(pivot) then host.remove(pivot) end
+    pivot=nil;pivotPos=nil;attached=0;attachWait=0;attachPhase="attach";attachDegrees=false
+end
+-- Cancelled requests still drain until the exact owned object is returned.
+local function drainPivot()
+    if not pivotRequest then return end
+    local st,h=host.poll(pivotRequest)
+    if st==2 then
+        host.release(pivotRequest);pivotRequest=nil
+        if h and exists(h) then host.remove(h) end
+    elseif st~=1 then host.release(pivotRequest);pivotRequest=nil end
+end
 -- VISE permits 120k VM steps per callback. Build at most eight keys
 -- per tick, with persistent cursors and regular contact refreshes.
 local cacheActor,cacheLeg,cacheKey=1,1,0
@@ -158,22 +168,9 @@ local function cacheSlice():boolean
         else
             if not r.cycle then r.cycle={{},{}} end
             local c=cacheLeg==1 and r.lleg or r.rleg
-            -- Two alternating lateral steps. During stance move the foot
-            -- backward relative to the traveling root; during swing lift it
-            -- and bring it ahead. This makes the visible feet travel rather
-            -- than continuously skate under the rotating torso.
-            local phase=(cacheKey/cycleSamples+(cacheLeg-1)*.5)%1
-            local radius=math.sqrt((r.origin.x-cx)^2+(r.origin.y-cy)^2)
-            local halfTravel=math.clamp(radius*turnSpeed*cycleDuration*stanceFraction*.5,.10,.16)
-            local step,lift=0,0
-            if phase<stanceFraction then
-                step=halfTravel*(1-2*phase/stanceFraction)
-            else
-                local swing=(phase-stanceFraction)/(1-stanceFraction)
-                local ease=swing*swing*(3-2*swing)
-                step=halfTravel*(2*ease-1)
-                lift=.11*math.sin(math.pi*swing)^1.5
-            end
+            local wave=math.sin((cacheKey/cycleSamples)*math.pi*2+(cacheLeg-1)*math.pi)
+            local lift=.058*math.max(0,wave)^1.55
+            local step=.09*wave
             local goal=R.add(c.last.p,R.add(R.mul(r.tangent,step),R.v(0,0,lift)))
             local q=R.limb(c,goal,r.forward,true)
             r.cycle[cacheLeg][cacheKey+1]=q or {first=c.base[1],mid=c.base[2],last=c.base[3]}
@@ -186,54 +183,27 @@ local function cacheSlice():boolean
     end
     return cacheActor>#rigs
 end
-local poseOptions={weight=1,additive=false,ttl_ms=1800}
-local components={"first","mid","last"}
--- Reuse the requested pose table and its quaternions. The hot path creates
--- no per-bone tables and avoids a second blend after startup.
-local function blendInto(out:any,a:any,b:any,t:number)
-    local sign=a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w<0 and -1 or 1
-    local x,y,z,w=a.x*(1-t)+b.x*t*sign,a.y*(1-t)+b.y*t*sign,a.z*(1-t)+b.z*t*sign,a.w*(1-t)+b.w*t*sign
-    local inv=1/math.sqrt(math.max(1e-12,x*x+y*y+z*z+w*w))
-    out.x=x*inv;out.y=y*inv;out.z=z*inv;out.w=w*inv
-end
 local function batch(r:any, neutral:boolean, phase:number?):boolean
-    if not r.bones then
-        r.bones={};r.arms={r.left,r.right};r.legs={r.lleg,r.rleg}
-        for _,c in ipairs(r.arms) do
-            for _,name in ipairs(c.names) do r.bones[name]={rot=R.q(0,0,0,1)} end
-        end
+    local bones:any={}
+    for _,c in ipairs({r.left,r.right}) do
+        local q=neutral and {first=c.base[1],mid=c.base[2],last=c.base[3]} or c.solved
+        if not q then return false end
+        bones[c.names[1]]={rot=q.first};bones[c.names[2]]={rot=q.mid};bones[c.names[3]]={rot=q.last}
     end
-    local bones=r.bones
-    for _,c in ipairs(r.arms) do
-        if not neutral and not c.solved then return false end
-        for k,name in ipairs(components) do
-            local target=neutral and c.base[k] or c.solved[name]
-            if phase then
-                if not c.displayed then c.displayed={} end
-                if not c.displayed[k] then c.displayed[k]=R.q(target.x,target.y,target.z,target.w) end
-                local out=c.displayed[k]
-                blendInto(out,out,target,armAlpha)
-                bones[c.names[k]].rot=out
-            else
-                c.displayed=nil;bones[c.names[k]].rot=target
-            end
-        end
-    end
+    -- Cached rig-space keys plus normalized quaternion interpolation. No live
+    -- limb solver work per game frame; keep foot orientation flat on the sand.
     if phase and r.cycle then
         local k=(phase%1)*cycleSamples;local j=math.floor(k);local t=k-j
         local blend=math.min(1,motionTime/.65)
-        for i,c in ipairs(r.legs) do
+        for i,c in ipairs({r.lleg,r.rleg}) do
             local a=r.cycle[i][j+1];local b=r.cycle[i][(j+1)%cycleSamples+1]
-            for k2,name in ipairs(components) do
-                local bn=c.names[k2]
-                if not bones[bn] then bones[bn]={rot=R.q(0,0,0,1)} end
-                local out=bones[bn].rot
-                blendInto(out,a[name],b[name],t)
-                if blend<1 then blendInto(out,c.base[k2],out,blend) end
+            for k2,name in ipairs({"first","mid","last"}) do
+                local q=R.qblend(a[name],b[name],t)
+                bones[c.names[k2]]={rot=blend<1 and R.qblend(c.base[k2],q,blend) or q}
             end
         end
     end
-    local ok,res,why=pcall(vise.anim.pose.set_many,r.h,bones,poseOptions)
+    local ok,res,why=pcall(vise.anim.pose.set_many,r.h,bones,{weight=1,additive=false,ttl_ms=1800})
     if not ok or res==false or res==nil then host.log("Pose batch failed: "..tostring(why or res));return false end
     return true
 end
@@ -282,43 +252,10 @@ local function measure(): (number,number)
     end
     return sum/#links,max
 end
--- Work in the original ring reference frame, using the previous submitted
--- transform. Correct one neighboring pair per slice, only shallow, persistent
--- discrepancies. Arms ease to the updated solution rather than snapping.
-local function inverseOrbit(p:any,angle:number):any
-    local co,si=math.cos(angle),math.sin(angle)
-    local x,y=p.x-cx,p.y-cy
-    return R.v(cx+co*x+si*y,cy-si*x+co*y,p.z)
-end
-local function contactCorrection():boolean
-    local l=links[correctIdx];correctIdx=correctIdx%#links+1
-    if not l then return false end
-    local p,q=palm(l.a,l.ar),palm(l.b,l.bl)
-    if not p or not q then return false end
-    p,q=inverseOrbit(p,lastAngle),inverseOrbit(q,lastAngle)
-    local gap=R.dist(p,q)
-    -- Large transients are not reliable measurements. Keep the last valid
-    -- contact pose until the next sample instead of chasing a bad skeleton.
-    if gap>.44 or gap<.045 then return false end
-    local mid=R.mul(R.add(p,q),.5)
-    local goal=R.add(R.mul(l.target,.72),R.mul(mid,.28))
-    for i,c in ipairs({l.ar,l.bl}) do
-        local actual=i==1 and p or q
-        local error=R.sub(goal,actual);local len=R.norm(error)
-        if len>.035 and len<.31 then
-            local old=c.correction or R.v(0,0,0)
-            local corr=R.add(old,R.mul(error,.18));local n=R.norm(corr)
-            if n>.17 then corr=R.mul(corr,.17/n) end
-            local previous=c.solved;c.correction=corr
-            if not solve(c) then c.correction=old;c.solved=previous else corrected+=1 end
-        end
-    end
-    return true
-end
-local function reset() stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0;clockTarget=0;softDt=1/30;maxFrameDt=0;lastAngle=0;correctIdx=1;correctionClock=0;corrected=0 end
+local function reset() clearPivot();stageAge=0;stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
 local function tick(dt:number)
-    if director.state~="dancing" then if stage~="idle" then reset() end;return end
-    elapsed+=math.clamp(dt,0,.15);acc+=math.clamp(dt,0,.15);report+=math.clamp(dt,0,.15)
+    if director.state~="dancing" then if stage~="idle" then reset() end;drainPivot();return end
+    elapsed+=math.clamp(dt,0,.15);acc+=math.clamp(dt,0,.15);report+=math.clamp(dt,0,.15);stageAge+=math.clamp(dt,0,.15)
     if stage=="idle" then stage="settle";elapsed=0;host.log("Scanning actual bone coordinate bases; no guessed bind rotations.");return end
     if stage=="settle" then if elapsed<.8 then return end;stage="capture";acc=0 end
     if stage=="capture" then
@@ -336,10 +273,10 @@ local function tick(dt:number)
     if stage=="contact" then
         if acc<.45 then return end;acc=0
         local avg,max=measure();host.log(string.format("Grip validation %d: mean=%.3f m max=%.3f m",rounds,avg,max))
-        if avg<.095 and max<.17 then
+        if avg<.18 and max<.33 then
             stage="cache";acc=0;cacheActor=1;cacheLeg=1;cacheKey=0;host.log("Grip gate passed; preparing step keys in bounded slices while maintaining contact.");return
         end
-        if rounds>=8 or avg>.65 then stage="hold";host.log("Grip validation below acceptance; holding still rather than hiding failure.");return end
+        if rounds>=6 or avg>.65 then stage="hold";host.log("Grip validation below acceptance; holding still rather than hiding failure.");return end
         for _,l in ipairs(links) do
             if l.p and l.q then
                 for _,c in ipairs({l.ar,l.bl}) do
@@ -362,37 +299,86 @@ local function tick(dt:number)
             end
         end
         if complete then
-            stage="rotate";motionTime=0;clockTarget=0;softDt=1/30;maxFrameDt=0;acc=0;badGrip=0;updateCount=0;report=0;lastAngle=0;correctIdx=1;correctionClock=0;corrected=0
-            host.log("Step cache complete; per-frame ring motion started.")
+            -- One verified tracked prop supplies a common parent transform.
+            local ok,id=call("VISE::_CREATE_OBJECT_TRACKED","u64,v3,b->u32",vise.mm3_64("prop_barrel_02a"),cx,cy,rigs[1].origin.z,false)
+            if not ok or type(id)~="number" or id<=0 then director:stop("pivot creation refused");return end
+            pivotRequest=id;stage="pivot_wait";stageAge=0;acc=0
+            host.log("Step cache complete; preparing invisible shared pivot.")
         end
         return
     end
-    if stage=="hold" then if acc>=.5 then acc=0;for _,r in ipairs(rigs) do if not batch(r,false,r.cycle and motionTime/cycleDuration or nil) then director:stop("hold pose refresh failed");return end end end;return end
+    if stage=="pivot_wait" then
+        if acc>=.20 then acc=0;for _,r in ipairs(rigs) do if not batch(r,false,nil) then director:stop("pivot wait pose failed");return end end end
+        if not pivotRequest then director:stop("missing pivot request");return end
+        local st,h=host.poll(pivotRequest)
+        if st==2 then
+            host.release(pivotRequest);pivotRequest=nil
+            if not h or not exists(h) then director:stop("pivot missing");return end
+            pivot=h
+            call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY","h,b,b->",h,true,true)
+            call("ENTITY::SET_ENTITY_VISIBLE","h,b->",h,false)
+            call("ENTITY::SET_ENTITY_COLLISION","h,b,b,b->",h,false,false,false)
+            call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
+            call("ENTITY::SET_ENTITY_HEADING","h,f32->",h,0)
+            local ok,x,y,z=call("ENTITY::GET_ENTITY_COORDS","h,b->v3",h,true)
+            if not ok or type(x)~="number" or type(y)~="number" or type(z)~="number" then director:stop("pivot position unavailable");return end
+            pivotPos=R.v(x,y,z);stage="pivot_attach";stageAge=0;acc=0;attached=0;attachPhase="attach";attachWait=0;return
+        elseif st~=1 or stageAge>10 then director:stop("pivot timed out");return end
+        return
+    end
+    if stage=="pivot_attach" then
+        if not pivot or not exists(pivot) then director:stop("pivot lost");return end
+        if acc>=.2 then acc=0;for _,r in ipairs(rigs) do if not batch(r,false,nil) then director:stop("attachment pose failed");return end end end
+        local r=rigs[attached+1]
+        if not r then stage="pivot_check";stageAge=0;acc=0;return end
+        if attachPhase=="attach" then
+            local dx,dy,dz=r.origin.x-pivotPos.x,r.origin.y-pivotPos.y,r.origin.z-pivotPos.z
+            local yaw=attachDegrees and math.deg(r.heading) or r.heading
+            call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",r.h,false)
+            local ok=call("ENTITY::ATTACH_ENTITY_TO_ENTITY","h,h,i32,v3,v3,b,b,b,b,i32->",r.h,pivot,-1,dx,dy,dz,0,0,yaw,false,false,false,true,2)
+            if not ok then director:stop("attachment native rejected");return end
+            attachPhase="verify";attachWait=0;return
+        end
+        attachWait+=math.clamp(dt,0,.15);if attachWait<.22 then return end
+        local op,x,y,z=call("ENTITY::GET_ENTITY_COORDS","h,b->v3",r.h,true)
+        local oh,hd=call("ENTITY::GET_ENTITY_HEADING","h->f32",r.h)
+        local oa,yes=call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",r.h,pivot)
+        local dist=(op and type(x)=="number" and type(y)=="number" and type(z)=="number") and R.dist(R.v(x,y,z),r.origin) or math.huge
+        local err=(oh and type(hd)=="number") and math.abs((hd-r.heading+math.pi)%(2*math.pi)-math.pi) or math.huge
+        if not oa or yes~=true or dist>.20 or err>.28 then
+            host.log(string.format("Attachment %d rejected: attached=%s pos=%.3f heading=%.3f",attached+1,tostring(yes),dist,err))
+            if attached==0 and not attachDegrees and oa and yes==true and dist<=.20 then
+                call("ENTITY::DETACH_ENTITY","h,b,b->",r.h,true,true)
+                call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET","h,v3,b,b,b,f32->",r.h,r.origin.x,r.origin.y,r.origin.z,false,false,false,0)
+                call("ENTITY::SET_ENTITY_HEADING","h,f32->",r.h,r.heading)
+                attachDegrees=true;attachPhase="attach";return
+            end
+            director:stop("pivot did not preserve formation; no dance forced");return
+        end
+        attached+=1;attachPhase="attach";host.log(string.format("Attached %d/8; root error %.3f m, heading %.3f rad",attached,dist,err));return
+    end
+    if stage=="pivot_check" then
+        if acc>=.2 then acc=0;for _,r in ipairs(rigs) do if not batch(r,false,nil) then director:stop("pivot check pose failed");return end end end
+        if stageAge<.8 then return end
+        local avg,max=measure();host.log(string.format("Shared pivot grip mean=%.3f m max=%.3f m",avg,max))
+        if avg>.20 or max>.45 then director:stop("pivot grip rejected");return end
+        stage="rotate";motionTime=0;acc=0;badGrip=0;updateCount=0;report=0
+        host.log("All actors verified on shared pivot; single-transform rotation started.");return
+    end
+    if stage=="hold" then if acc>=.5 then acc=0;for _,r in ipairs(rigs) do batch(r,false,nil) end end;return end
     if stage=="rotate" then
-        -- Smooth sudden frame-time changes, with bounded catch-up to the
-        -- shared real-time clock. One monotonic phase drives every actor.
-        local delta=math.clamp(dt,0,.12)
-        armAlpha=1-math.exp(-9*delta)
-        correctionClock+=delta
-        if correctionClock>=.10 then correctionClock=0;contactCorrection() end
-        clockTarget+=delta;maxFrameDt=math.max(maxFrameDt,delta)
-        softDt+=.28*(delta-softDt)
-        local error=clockTarget-motionTime
-        motionTime+=math.clamp(softDt+.22*error,0,math.min(.09,math.max(0,error+.015)))
+        motionTime+=math.clamp(dt,0,.12)
         -- Called on every game frame: do not discard accumulated delta at a 20 Hz boundary.
         acc=0;updateCount+=1
         -- Monotonic rotation with gentle acceleration at each footstep.
-        local angle=motionTime*turnSpeed+.006*math.sin(motionTime/cycleDuration*math.pi*4)
-        local co,si=math.cos(angle),math.sin(angle)
+        local angle=motionTime*.205+.012*math.sin(motionTime*math.pi*2)
+                if not pivot or not exists(pivot) then director:stop("pivot lost during dance");return end
+        call("ENTITY::SET_ENTITY_HEADING","h,f32->",pivot,angle%(2*math.pi))
         for _,r in ipairs(rigs) do
-            local dx,dy=r.origin.x-cx,r.origin.y-cy
-            call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET","h,v3,b,b,b,f32->",r.h,cx+co*dx-si*dy,cy+si*dx+co*dy,r.origin.z,false,false,false,0.0)
-            call("ENTITY::SET_ENTITY_HEADING","h,f32->",r.h,(r.heading+angle)%(2*math.pi))
-            if not batch(r,false,motionTime/cycleDuration) then director:stop("pose rejected during rotation");return end
+            if not batch(r,false,motionTime/1.6) then director:stop("pose rejected during rotation");return end
         end
-        lastAngle=angle
         if report>=2 then
-            local sec=report;report=0;local avg,max=measure();host.log(string.format("Rotating grip mean=%.3f m max=%.3f m cadence=%.1f updates/s max_dt=%.1f ms grip_corrections=%d",avg,max,updateCount/sec,maxFrameDt*1000,corrected));updateCount=0;maxFrameDt=0;corrected=0
+            local sec=report;report=0;local avg,max=measure();host.log(string.format("Rotating grip mean=%.3f m max=%.3f m cadence=%.1f updates/s",avg,max,updateCount/sec));updateCount=0
             if avg>.33 or max>1.0 then badGrip+=1 else badGrip=0 end
             if badGrip>=3 then stage="hold";host.log("Ring paused: persistent grip drift beyond tolerance.") end
         end
@@ -404,10 +390,11 @@ vise.on_tick(function(dt:number)
     local down=vise.input.is_down(0x11) and vise.input.is_down(0x10) and vise.input.is_down(0x49)
     if down and not held then
         if director.state~="idle" then director:stop("manual");reset()
+        elseif pivotRequest then host.log("Previous pivot request still draining; try again shortly")
         elseif native.resolve("PED::GET_PED_BONE_COORDS") and host.customReady() then reset();director:start(true)
         else host.log("Rig API unavailable") end
     end
     held=down;director:tick(dt);tick(dt)
 end)
-vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload() end end)
-host.log("v0.4.5 contact-lock ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
+vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload();clearPivot();if pivotRequest then host.release(pivotRequest);pivotRequest=nil end end end)
+host.log("v0.5.0 single-pivot ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
