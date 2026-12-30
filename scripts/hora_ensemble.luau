@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.4.4 stabilized ensemble.
+-- Hora v0.4.5 contact-lock ensemble.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -117,26 +117,17 @@ local function suppress(h:string)
     call("PED::SET_PED_CAN_ARM_IK","h,b->",h,false)
     call("PED::SET_PED_CAN_HEAD_IK","h,b->",h,false)
     call("PED::SET_PED_CAN_USE_AUTO_CONVERSATION_LOOKAT","h,b->",h,false)
-    -- Explicitly suppress competing automatic leg solves and physics on our
-    -- eight actors only. Mode zero is a live-calibration hypothesis.
-    call("PED::SET_PED_LEG_IK_MODE","h,i32->",h,0)
-    call("PED::SET_PED_CAN_RAGDOLL","h,b->",h,false)
 end
 function host.customReady():boolean return vise.anim~=nil and vise.anim.pose~=nil and type(vise.anim.pose.set_many)=="function" end
 function host.startCustom(h:string):boolean
     call("TASK::CLEAR_PED_TASKS_IMMEDIATELY","h,b,b->",h,false,true);suppress(h)
     call("TASK::TASK_STAND_STILL","h,i32->",h,600000)
-    call("PED::SET_PED_KEEP_TASK","h,b->",h,true)
-    call("ENTITY::SET_ENTITY_COLLISION","h,b,b,b->",h,false,false,false)
     call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
     return true
 end
 function host.stopCustom(h:string)
     if vise.anim and vise.anim.pose and vise.anim.pose.clear_all and exists(h) then pcall(vise.anim.pose.clear_all,h) end
-    if exists(h) then
-        call("ENTITY::SET_ENTITY_COLLISION","h,b,b,b->",h,true,true,false)
-        call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,false)
-    end
+    if exists(h) then call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,false) end
 end
 function host.startStock(h:string):boolean return false end
 local director=Core.new(host,{count=8,radius=1.48,forward=6.5})
@@ -145,6 +136,11 @@ local badGrip=0
 local clockTarget=0
 local softDt=1/30
 local maxFrameDt=0
+local lastAngle=0
+local correctIdx=1
+local correctionClock=0
+local armAlpha=.25
+local corrected=0
 local updateCount=0
 local cycleSamples=48
 local cycleDuration=1.6
@@ -211,7 +207,16 @@ local function batch(r:any, neutral:boolean, phase:number?):boolean
     for _,c in ipairs(r.arms) do
         if not neutral and not c.solved then return false end
         for k,name in ipairs(components) do
-            bones[c.names[k]].rot=neutral and c.base[k] or c.solved[name]
+            local target=neutral and c.base[k] or c.solved[name]
+            if phase then
+                if not c.displayed then c.displayed={} end
+                if not c.displayed[k] then c.displayed[k]=R.q(target.x,target.y,target.z,target.w) end
+                local out=c.displayed[k]
+                blendInto(out,out,target,armAlpha)
+                bones[c.names[k]].rot=out
+            else
+                c.displayed=nil;bones[c.names[k]].rot=target
+            end
         end
     end
     if phase and r.cycle then
@@ -277,7 +282,40 @@ local function measure(): (number,number)
     end
     return sum/#links,max
 end
-local function reset() stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0;clockTarget=0;softDt=1/30;maxFrameDt=0 end
+-- Work in the original ring reference frame, using the previous submitted
+-- transform. Correct one neighboring pair per slice, only shallow, persistent
+-- discrepancies. Arms ease to the updated solution rather than snapping.
+local function inverseOrbit(p:any,angle:number):any
+    local co,si=math.cos(angle),math.sin(angle)
+    local x,y=p.x-cx,p.y-cy
+    return R.v(cx+co*x+si*y,cy-si*x+co*y,p.z)
+end
+local function contactCorrection():boolean
+    local l=links[correctIdx];correctIdx=correctIdx%#links+1
+    if not l then return false end
+    local p,q=palm(l.a,l.ar),palm(l.b,l.bl)
+    if not p or not q then return false end
+    p,q=inverseOrbit(p,lastAngle),inverseOrbit(q,lastAngle)
+    local gap=R.dist(p,q)
+    -- Large transients are not reliable measurements. Keep the last valid
+    -- contact pose until the next sample instead of chasing a bad skeleton.
+    if gap>.44 or gap<.045 then return false end
+    local mid=R.mul(R.add(p,q),.5)
+    local goal=R.add(R.mul(l.target,.72),R.mul(mid,.28))
+    for i,c in ipairs({l.ar,l.bl}) do
+        local actual=i==1 and p or q
+        local error=R.sub(goal,actual);local len=R.norm(error)
+        if len>.035 and len<.31 then
+            local old=c.correction or R.v(0,0,0)
+            local corr=R.add(old,R.mul(error,.18));local n=R.norm(corr)
+            if n>.17 then corr=R.mul(corr,.17/n) end
+            local previous=c.solved;c.correction=corr
+            if not solve(c) then c.correction=old;c.solved=previous else corrected+=1 end
+        end
+    end
+    return true
+end
+local function reset() stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0;clockTarget=0;softDt=1/30;maxFrameDt=0;lastAngle=0;correctIdx=1;correctionClock=0;corrected=0 end
 local function tick(dt:number)
     if director.state~="dancing" then if stage~="idle" then reset() end;return end
     elapsed+=math.clamp(dt,0,.15);acc+=math.clamp(dt,0,.15);report+=math.clamp(dt,0,.15)
@@ -298,10 +336,10 @@ local function tick(dt:number)
     if stage=="contact" then
         if acc<.45 then return end;acc=0
         local avg,max=measure();host.log(string.format("Grip validation %d: mean=%.3f m max=%.3f m",rounds,avg,max))
-        if avg<.18 and max<.33 then
+        if avg<.095 and max<.17 then
             stage="cache";acc=0;cacheActor=1;cacheLeg=1;cacheKey=0;host.log("Grip gate passed; preparing step keys in bounded slices while maintaining contact.");return
         end
-        if rounds>=6 or avg>.65 then stage="hold";host.log("Grip validation below acceptance; holding still rather than hiding failure.");return end
+        if rounds>=8 or avg>.65 then stage="hold";host.log("Grip validation below acceptance; holding still rather than hiding failure.");return end
         for _,l in ipairs(links) do
             if l.p and l.q then
                 for _,c in ipairs({l.ar,l.bl}) do
@@ -324,7 +362,7 @@ local function tick(dt:number)
             end
         end
         if complete then
-            stage="rotate";motionTime=0;clockTarget=0;softDt=1/30;maxFrameDt=0;acc=0;badGrip=0;updateCount=0;report=0
+            stage="rotate";motionTime=0;clockTarget=0;softDt=1/30;maxFrameDt=0;acc=0;badGrip=0;updateCount=0;report=0;lastAngle=0;correctIdx=1;correctionClock=0;corrected=0
             host.log("Step cache complete; per-frame ring motion started.")
         end
         return
@@ -334,6 +372,9 @@ local function tick(dt:number)
         -- Smooth sudden frame-time changes, with bounded catch-up to the
         -- shared real-time clock. One monotonic phase drives every actor.
         local delta=math.clamp(dt,0,.12)
+        armAlpha=1-math.exp(-9*delta)
+        correctionClock+=delta
+        if correctionClock>=.10 then correctionClock=0;contactCorrection() end
         clockTarget+=delta;maxFrameDt=math.max(maxFrameDt,delta)
         softDt+=.28*(delta-softDt)
         local error=clockTarget-motionTime
@@ -345,12 +386,13 @@ local function tick(dt:number)
         local co,si=math.cos(angle),math.sin(angle)
         for _,r in ipairs(rigs) do
             local dx,dy=r.origin.x-cx,r.origin.y-cy
-            call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET","h,v3,b,b,b,f32->",r.h,cx+co*dx-si*dy,cy+si*dx+co*dy,r.origin.z,true,false,false,0.0)
+            call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET","h,v3,b,b,b,f32->",r.h,cx+co*dx-si*dy,cy+si*dx+co*dy,r.origin.z,false,false,false,0.0)
             call("ENTITY::SET_ENTITY_HEADING","h,f32->",r.h,(r.heading+angle)%(2*math.pi))
             if not batch(r,false,motionTime/cycleDuration) then director:stop("pose rejected during rotation");return end
         end
+        lastAngle=angle
         if report>=2 then
-            local sec=report;report=0;local avg,max=measure();host.log(string.format("Rotating grip mean=%.3f m max=%.3f m cadence=%.1f updates/s max_dt=%.1f ms",avg,max,updateCount/sec,maxFrameDt*1000));updateCount=0;maxFrameDt=0
+            local sec=report;report=0;local avg,max=measure();host.log(string.format("Rotating grip mean=%.3f m max=%.3f m cadence=%.1f updates/s max_dt=%.1f ms grip_corrections=%d",avg,max,updateCount/sec,maxFrameDt*1000,corrected));updateCount=0;maxFrameDt=0;corrected=0
             if avg>.33 or max>1.0 then badGrip+=1 else badGrip=0 end
             if badGrip>=3 then stage="hold";host.log("Ring paused: persistent grip drift beyond tolerance.") end
         end
@@ -368,4 +410,4 @@ vise.on_tick(function(dt:number)
     held=down;director:tick(dt);tick(dt)
 end)
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload() end end)
-host.log("v0.4.4 stabilized ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
+host.log("v0.4.5 contact-lock ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
