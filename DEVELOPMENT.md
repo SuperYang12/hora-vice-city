@@ -22,3 +22,6 @@ Live v0.3.1 best measured wrist gap 0.110 m; screenshot demonstrated arm reach b
 
 ## v0.3.3 idle lock
 Live v0.3.2 still suffered unrelated idle gestures, e.g. nose scratching. Verified ambient/gesture native signatures against ViceHook catalog (gesture takes a third int). Cancel already-active tasks once, disable ambient and gesture overlays plus automatic arm/head IK/lookat on the exact owned actors, preserve standstill task, periodically reassert flags without task resets. Live verification pending.
+
+## v0.4.0 rig-aware ensemble
+Replaces guessing absolute clip values with measured bone-local coordinate bases via PED::GET_PED_BONE_COORDS offsets, two-bone analytic solution, absolute local quaternion composition, shared palm targets, bounded measured contact corrections and conditional ring movement. Eight actor calibration timesliced; all remain still if contact gate fails. Separate Ctrl+Shift+I; no change to U/H/J. Lower-body step is provisional; live acceptance remains outstanding.

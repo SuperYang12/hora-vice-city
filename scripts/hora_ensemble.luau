@@ -1,0 +1,266 @@
+--!strict
+-- Hora v0.4.0 rig-aware ensemble.
+-- Ctrl+Shift+I: rig-aware ensemble.
+-- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
+local Core=require("hora_core")
+local SCENARIO=0x562CB17D -- catalog: stand_dance_latin_med
+local CAST={
+    "0x005EECF9D1881384", "0xB54CFC21ABEA6939", -- vise-validate: model-hash
+    "0x885AFD55813398D7", "0xCC485E52964117DD", -- vise-validate: model-hash
+    "0x11CE72690BB236BC", "0xC6ED32E34FA2199E", -- vise-validate: model-hash
+    "0x72EAD4A78A790245", "0xF40449ACF1E3BEE4", -- vise-validate: model-hash
+}
+local native=vise.native
+local function call(name: string, sig: string, ...: any): (boolean,...any)
+    return pcall(native.call,name,sig,...)
+end
+local function exists(h: string): boolean
+    if not native.available() or not native.handle_valid(h) then return false end
+    local ok,yes=call("ENTITY::DOES_ENTITY_EXIST","h->b",h)
+    return ok and yes==true
+end
+local host: any={}
+function host.log(msg: string)
+    vise.log("[HoraRig] "..msg)
+end
+function host.player()
+    if not native.available() then return nil end
+    local ok,h=call("PLAYER::PLAYER_PED_ID","->h")
+    if not ok or not exists(h) then return nil end
+    local onFoot,foot=call("PED::IS_PED_ON_FOOT","h->b",h)
+    if not onFoot or foot~=true then return nil end
+    local op,x,y,z=call("ENTITY::GET_ENTITY_COORDS","h,b->v3",h,true)
+    local oh,heading=call("ENTITY::GET_ENTITY_HEADING","h->f32",h)
+    if not op or not oh or type(x)~="number" or type(y)~="number" or type(z)~="number" then return nil end
+    return x,y,z,heading
+end
+function host.ground(x: number,y: number,z: number)
+    local height=buffer.create(4);local normal=buffer.create(16)
+    local ok,hit=call("MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD","v3,buf,buf->b",x,y,z+2,height,normal)
+    if not ok or hit~=true then return nil end
+    local gz=buffer.readf32(height,0)
+    local nz=buffer.readf32(normal,8)
+    if gz~=gz or math.abs(gz)>2700 or nz~=nz or nz<0.70 then return nil end
+    return gz
+end
+function host.queue(i: number,p: any)
+    local m=CAST[((i-1)%#CAST)+1]
+    local ok,id=call("VISE::_CREATE_PED_TRACKED","u64,v3,f32->u32",m,p.x,p.y,p.z,p.heading)
+    if ok and type(id)=="number" and id>0 then return id end
+    return nil
+end
+function host.poll(id: number)
+    local ok,st,h=call("VISE::_CREATE_RESULT","u32->i32,h",id)
+    if not ok or type(st)~="number" then return 3,nil end
+    return st,h
+end
+function host.release(id: number)
+    call("VISE::_CREATE_RELEASE","u32->",id)
+end
+host.exists=exists
+function host.configure(h: string,p: any)
+    if not exists(h) then return false end
+    local ok=call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY","h,b,b->",h,true,true)
+    if not ok then return false end
+    call("ENTITY::SET_ENTITY_VISIBLE","h,b->",h,true)
+    call("ENTITY::SET_ENTITY_ALPHA","h,i32,b->",h,255,false)
+    call("ENTITY::PLACE_ENTITY_ON_GROUND_PROPERLY","h,b->b",h,false)
+    call("ENTITY::SET_ENTITY_HEADING","h,f32->",h,p.heading)
+    call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",h,true)
+    call("TASK::CLEAR_PED_TASKS","h,b->",h,true)
+    return true
+end
+function host.remove(h: string)
+    if not exists(h) then return end
+    call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,false)
+    local b=buffer.create(16);buffer.writestring(b,0,h,16)
+    call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY","h,b,b->",h,true,true)
+    call("ENTITY::DELETE_ENTITY","buf->",b)
+end
+
+
+local R=require("hora_rig")
+local rigs:any={}
+local function frame(h:string,name:string):any
+    local id=vise.joaat(name)
+    local function get(x:number,y:number,z:number):any
+        local ok,a,b,c=call("PED::GET_PED_BONE_COORDS","h,u32,v3->v3",h,id,x,y,z)
+        if not ok or type(a)~="number" or type(b)~="number" or type(c)~="number" or a~=a or b~=b or c~=c then return nil end
+        return R.v(a,b,c)
+    end
+    local p=get(0,0,0);local x=get(.06,0,0);local y=get(0,.06,0);local z=get(0,0,.06)
+    if not p or not x or not y or not z then return nil end
+    x=R.sub(x,p);y=R.sub(y,p);z=R.sub(z,p)
+    if R.norm(x)<.025 or R.norm(x)>.12 or R.norm(y)<.025 or R.norm(y)>.12 or R.norm(z)<.025 or R.norm(z)>.12 then return nil end
+    local q=R.basis(x,y,z);if not q then return nil end
+    return {p=p,q=q}
+end
+local function getpos(h:string,name:string):any
+    local id=vise.joaat(name);local ok,x,y,z=call("PED::GET_PED_BONE_COORDS","h,u32,v3->v3",h,id,0,0,0)
+    if not ok or type(x)~="number" or type(y)~="number" or type(z)~="number" or x~=x or y~=y or z~=z then return nil end
+    return R.v(x,y,z)
+end
+local function chain(h:string,which:string,leg:boolean):any
+    local pre="skel_"..which.."_";local parent,first,mid,last
+    if leg then parent="skel_pelvis";first=pre.."thigh";mid=pre.."calf";last=pre.."foot"
+    else parent=pre.."clavicle";first=pre.."upperarm";mid=pre.."forearm";last=pre.."hand" end
+    local p,a,b,c=frame(h,parent),frame(h,first),frame(h,mid),frame(h,last)
+    if not p or not a or not b or not c then return nil end
+    local l1,l2=R.dist(a.p,b.p),R.dist(b.p,c.p)
+    if l1<.1 or l2<.1 or l1>.8 or l2>.8 then return nil end
+    return {parent=p,first=a,mid=b,last=c,names={first,mid,last},l1=l1,l2=l2,base={R.localq(p.q,a.q),R.localq(a.q,b.q),R.localq(b.q,c.q)}}
+end
+local function suppress(h:string)
+    call("PED::SET_PED_CAN_PLAY_AMBIENT_ANIMS","h,b->",h,false)
+    call("PED::SET_PED_CAN_PLAY_GESTURE_ANIMS","h,b,i32->",h,false,0)
+    call("PED::SET_PED_CAN_PLAY_AMBIENT_BASE_ANIMS","h,b->",h,false)
+    call("PED::SET_PED_CAN_ARM_IK","h,b->",h,false)
+    call("PED::SET_PED_CAN_HEAD_IK","h,b->",h,false)
+    call("PED::SET_PED_CAN_USE_AUTO_CONVERSATION_LOOKAT","h,b->",h,false)
+end
+function host.customReady():boolean return vise.anim~=nil and vise.anim.pose~=nil and type(vise.anim.pose.set_many)=="function" end
+function host.startCustom(h:string):boolean
+    call("TASK::CLEAR_PED_TASKS_IMMEDIATELY","h,b,b->",h,false,true);suppress(h)
+    call("TASK::TASK_STAND_STILL","h,i32->",h,120000);call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,true)
+    return true
+end
+function host.stopCustom(h:string)
+    if vise.anim and vise.anim.pose and vise.anim.pose.clear_all and exists(h) then pcall(vise.anim.pose.clear_all,h) end
+    if exists(h) then call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,false) end
+end
+function host.startStock(h:string):boolean return false end
+local director=Core.new(host,{count=8,radius=1.48,forward=6.5})
+local stage="idle";local elapsed=0;local motionTime=0;local acc=0;local sampleIdx=1;local rounds=0;local report=0;local cx,cy=0,0
+local function batch(r:any, neutral:boolean, phase:number?):boolean
+    local bones:any={}
+    for _,c in ipairs({r.left,r.right}) do
+        local q=neutral and {first=c.base[1],mid=c.base[2],last=c.base[3]} or c.solved
+        if not q then return false end
+        bones[c.names[1]]={rot=q.first};bones[c.names[2]]={rot=q.mid};bones[c.names[3]]={rot=q.last}
+    end
+    -- Keep feet planted during contact calibration. Only animate knees while rotating.
+    if phase and r.lleg and r.rleg then
+        for i,c in ipairs({r.lleg,r.rleg}) do
+            local wave=math.sin(phase*math.pi*2+(i-1)*math.pi)
+            local lift=.035*math.max(0,wave)
+            local step=.065*wave
+            local goal=R.add(c.last.p,R.add(R.mul(r.tangent,step),R.v(0,0,lift)))
+            local q=R.limb(c,goal,r.forward)
+            if q then bones[c.names[1]]={rot=q.first};bones[c.names[2]]={rot=q.mid};bones[c.names[3]]={rot=q.last} end
+        end
+    end
+    local ok,res,why=pcall(vise.anim.pose.set_many,r.h,bones,{weight=1,additive=false,ttl_ms=1800})
+    if not ok or res==false or res==nil then host.log("Pose batch failed: "..tostring(why or res));return false end
+    return true
+end
+local function capture(i:number):boolean
+    local h=director.actors[i];local p=director.points[i]
+    local ok,x,y,z=call("ENTITY::GET_ENTITY_COORDS","h,b->v3",h,true)
+    if not ok or type(x)~="number" then return false end
+    local l,r=chain(h,"l",false),chain(h,"r",false)
+    if not l or not r then host.log("Rig frame unavailable for actor "..i);return false end
+    local ll,rl=chain(h,"l",true),chain(h,"r",true)
+    local tx,ty=math.cos(p.heading),math.sin(p.heading)
+    rigs[i]={h=h,left=l,right=r,lleg=ll,rleg=rl,origin=R.v(x,y,z),tangent=R.v(tx,ty,0),forward=R.v(-ty,tx,0),heading=p.heading}
+    host.log(string.format("Actor %d rig read: arms %.2f/%.2f m; legs=%s",i,l.l1+l.l2,r.l1+r.l2,tostring(ll~=nil and rl~=nil)))
+    return true
+end
+local function palm(r:any,c:any):any
+    local e=getpos(r.h,c.names[2]);local h=getpos(r.h,c.names[3]);if not e or not h then return nil end
+    local d=R.unit(R.sub(h,e));if not d then return nil end;return R.add(h,R.mul(d,.07))
+end
+local links:any={}
+local function assign():boolean
+    links={}
+    for i=1,#rigs do
+        local a,b=rigs[i],rigs[i%#rigs+1]
+        local ar=R.dist(a.right.first.p,b.origin)<R.dist(a.left.first.p,b.origin) and a.right or a.left
+        local bl=R.dist(b.left.first.p,a.origin)<R.dist(b.right.first.p,a.origin) and b.left or b.right
+        if ar.link or bl.link then host.log("Ambiguous neighboring arm geometry");return false end
+        local t=R.shared(ar.first.p,bl.first.p,ar.l1+ar.l2+.07,bl.l1+bl.l2+.07)
+        if not t then host.log("Grip unreachable for pair "..i);return false end
+        ar.link=true;bl.link=true;ar.target=t;bl.target=t
+        table.insert(links,{a=a,b=b,ar=ar,bl=bl,target=t})
+    end
+    return true
+end
+local function solve(c:any):boolean
+    local t=c.target;local d=R.unit(R.sub(t,c.first.p));if not d then return false end
+    local wrist=R.sub(t,R.mul(d,.07));wrist=R.add(wrist,c.correction or R.v(0,0,0))
+    local q=R.limb(c,wrist,R.v(0,0,-1));if not q then return false end;c.solved=q;return true
+end
+local function measure(): (number,number)
+    local sum,max=0,0
+    for _,l in ipairs(links) do
+        local p,q=palm(l.a,l.ar),palm(l.b,l.bl);if not p or not q then return math.huge,math.huge end
+        local d=R.dist(p,q);sum+=d;max=math.max(max,d)
+        l.p,l.q=p,q
+    end
+    return sum/#links,max
+end
+local function reset() stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={} end
+local function tick(dt:number)
+    if director.state~="dancing" then if stage~="idle" then reset() end;return end
+    elapsed+=math.clamp(dt,0,.15);acc+=math.clamp(dt,0,.15);report+=math.clamp(dt,0,.15)
+    if stage=="idle" then stage="settle";elapsed=0;host.log("Scanning actual bone coordinate bases; no guessed bind rotations.");return end
+    if stage=="settle" then if elapsed<.8 then return end;stage="capture";acc=0 end
+    if stage=="capture" then
+        if acc<.12 then return end;acc=0
+        if not capture(sampleIdx) then director:stop("rig read failed; no animation was forced");return end
+        sampleIdx+=1
+        if sampleIdx>#director.actors then
+            if not assign() then director:stop("linked formation failed preflight");return end
+            cx,cy=0,0;for _,p in ipairs(director.points) do cx+=p.x;cy+=p.y end;cx/=#director.points;cy/=#director.points
+            for _,r in ipairs(rigs) do if not solve(r.left) or not solve(r.right) or not batch(r,false,nil) then director:stop("rig solve rejected");return end end
+            stage="contact";acc=0;elapsed=0;host.log("Eight shared grip targets solved; measuring actual contact.")
+        end
+        return
+    end
+    if stage=="contact" then
+        if acc<.45 then return end;acc=0
+        local avg,max=measure();host.log(string.format("Grip validation %d: mean=%.3f m max=%.3f m",rounds,avg,max))
+        if avg<.18 and max<.33 then
+            stage="rotate";motionTime=0;acc=0;host.log("Grip gate passed; synchronized ring motion started.");return
+        end
+        if rounds>=6 or avg>.65 then stage="hold";host.log("Grip validation below acceptance; holding still rather than hiding failure.");return end
+        for _,l in ipairs(links) do
+            if l.p and l.q then
+                for _,c in ipairs({l.ar,l.bl}) do
+                    local actual=c==l.ar and l.p or l.q
+                    local delta=R.mul(R.sub(l.target,actual),.45)
+                    local corr=R.add(c.correction or R.v(0,0,0),delta);local n=R.norm(corr)
+                    c.correction=n>.23 and R.mul(corr,.23/n) or corr
+                end
+            end
+        end
+        for _,r in ipairs(rigs) do if not solve(r.left) or not solve(r.right) or not batch(r,false,nil) then director:stop("rig correction rejected");return end end
+        rounds+=1;return
+    end
+    if stage=="hold" then if acc>=.5 then acc=0;for _,r in ipairs(rigs) do batch(r,false,nil) end end;return end
+    if stage=="rotate" then
+        motionTime+=math.clamp(dt,0,.12)
+        if acc<.05 then return end;acc=0
+        local angle=motionTime*.12+.022*math.sin(motionTime*math.pi*2)
+        local co,si=math.cos(angle),math.sin(angle)
+        for _,r in ipairs(rigs) do
+            local dx,dy=r.origin.x-cx,r.origin.y-cy
+            call("ENTITY::SET_ENTITY_COORDS_NO_OFFSET","h,v3,b,b,b,f32->",r.h,cx+co*dx-si*dy,cy+si*dx+co*dy,r.origin.z,false,false,false,0.0)
+            call("ENTITY::SET_ENTITY_HEADING","h,f32->",r.h,(r.heading+angle)%(2*math.pi))
+            if not batch(r,false,motionTime/2) then director:stop("pose rejected during rotation");return end
+        end
+        if report>=2 then report=0;local avg,max=measure();host.log(string.format("Rotating grip mean=%.3f m max=%.3f m",avg,max));if avg>.42 then stage="hold";host.log("Ring paused: grip drift beyond tolerance.") end end
+    end
+end
+local held=false
+vise.on_tick(function(dt:number)
+    if not native.available() then return end
+    local down=vise.input.is_down(0x11) and vise.input.is_down(0x10) and vise.input.is_down(0x49)
+    if down and not held then
+        if director.state~="idle" then director:stop("manual");reset()
+        elseif native.resolve("PED::GET_PED_BONE_COORDS") and host.customReady() then reset();director:start(true)
+        else host.log("Rig API unavailable") end
+    end
+    held=down;director:tick(dt);tick(dt)
+end)
+vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload() end end)
+host.log("v0.4.0 rig-aware ensemble ready: Ctrl+Shift+I to start/stop. Stop U/H/J first.")
