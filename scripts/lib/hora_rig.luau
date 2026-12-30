@@ -50,13 +50,18 @@ function M.twoBone(a:any,b:any,l1:number,l2:number,pole:any):any
     local along=(l1*l1-l2*l2+cd*cd)/(2*cd);local height=math.sqrt(math.max(0,l1*l1-along*along))
     return M.add(M.add(a,M.mul(dir,along)),M.mul(p,height)),endp
 end
-function M.limb(chain:any,target:any,pole:any):any
+function M.qblend(a:any,b:any,t:number):any
+    t=math.clamp(t,0,1)
+    local sign=a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w<0 and -1 or 1
+    return M.qnorm(M.q(a.x*(1-t)+b.x*t*sign,a.y*(1-t)+b.y*t*sign,a.z*(1-t)+b.z*t*sign,a.w*(1-t)+b.w*t*sign))
+end
+function M.limb(chain:any,target:any,pole:any,keepEnd:boolean?):any
     local a,b,c=chain.first,chain.mid,chain.last
     local elbow,wrist=M.twoBone(a.p,target,M.dist(a.p,b.p),M.dist(b.p,c.p),pole)
     if not elbow then return nil end
     local qA=M.qmul(M.arc(M.sub(b.p,a.p),M.sub(elbow,a.p)),a.q)
     local deltaB=M.arc(M.sub(c.p,b.p),M.sub(wrist,elbow))
-    local qB=M.qmul(deltaB,b.q);local qC=M.qmul(deltaB,c.q)
+    local qB=M.qmul(deltaB,b.q);local qC=keepEnd and c.q or M.qmul(deltaB,c.q)
     return {first=M.localq(chain.parent.q,qA),mid=M.localq(qA,qB),last=M.localq(qB,qC),endpoint=wrist}
 end
 return M

@@ -25,3 +25,6 @@ Live v0.3.2 still suffered unrelated idle gestures, e.g. nose scratching. Verifi
 
 ## v0.4.0 rig-aware ensemble
 Replaces guessing absolute clip values with measured bone-local coordinate bases via PED::GET_PED_BONE_COORDS offsets, two-bone analytic solution, absolute local quaternion composition, shared palm targets, bounded measured contact corrections and conditional ring movement. Eight actor calibration timesliced; all remain still if contact gate fails. Separate Ctrl+Shift+I; no change to U/H/J. Lower-body step is provisional; live acceptance remains outstanding.
+
+## v0.4.1 frame pacing
+Live v0.4.0 showed eight dancers visibly connected and rotating in a 3.6 s OBS clip; common mean grip gaps 0.06–0.09 m, occasional drift. Clip had 108 encoded frames at 30 fps (80 retained by coarse duplicate filtering, not a direct FPS measure). Fixed 20 Hz accumulator discards remainder at 30 Hz; update transform/pose every game tick, cache 48 interpolated footstep keys per actor, preserve sole orientation, use monotonic rotation and a short leg blend. Avoid false pause from one transient sample; log effective updates/s. No audio or game material added.
