@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.7.1 Hora Studio.
+-- Hora v0.7.2 Hora Studio.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -30,6 +30,7 @@ local borrowedActive=false
 local borrowedPosed=false
 local borrowedPoint:any=nil
 local activeGuest:string?=nil
+local guestRequest:number?=nil
 local function currentPlayer():string?
     local ok,h=call("PLAYER::PLAYER_PED_ID","->h")
     if ok and type(h)=="string" and exists(h) then return h end
@@ -65,12 +66,16 @@ end
 function host.queue(i: number,p: any)
     local m=(i==2 and activeGuest) or CAST[((i-1)%#CAST)+1]
     local ok,id=call("VISE::_CREATE_PED_TRACKED","u64,v3,f32->u32",m,p.x,p.y,p.z,p.heading)
-    if ok and type(id)=="number" and id>0 then return id end
+    if ok and type(id)=="number" and id>0 then
+        if i==2 and activeGuest then guestRequest=id;host.log("Guest duplicate tracked spawn requested: "..activeGuest) end
+        return id
+    end
     return nil
 end
 function host.poll(id: number)
     local ok,st,h=call("VISE::_CREATE_RESULT","u32->i32,h",id)
     if not ok or type(st)~="number" then return 3,nil end
+    if guestRequest==id and st~=1 then host.log("Guest tracked spawn status="..tostring(st));guestRequest=nil end
     return st,h
 end
 function host.release(id: number)
@@ -367,7 +372,7 @@ local function restoreFormation(reason:string)
     end
     clearPivot();stage="hold";acc=0;menuOpen=true;menuNote="Pivot calibration failed. Stop and retry."
 end
-local function reset() clearPivot();borrowedHandle=nil;borrowedActive=false;borrowedPosed=false;borrowedPoint=nil;activeGuest=nil;stageAge=0;gestureCursor=1;gestureCount=0;refreshCount=0;regripIdx=1;regripRounds=0;regripRetry=0;regripGood=0;stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
+local function reset() clearPivot();borrowedHandle=nil;borrowedActive=false;borrowedPosed=false;borrowedPoint=nil;activeGuest=nil;guestRequest=nil;stageAge=0;gestureCursor=1;gestureCount=0;refreshCount=0;regripIdx=1;regripRounds=0;regripRetry=0;regripGood=0;stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
 local function tick(dt:number)
     if director.state~="dancing" then if stage~="idle" then reset() end;drainPivot();return end
     elapsed+=math.clamp(dt,0,.15);acc+=math.clamp(dt,0,.15);report+=math.clamp(dt,0,.15);stageAge+=math.clamp(dt,0,.15)
@@ -620,18 +625,21 @@ local function menuAction(delta:number)
                 if not okAttached or alreadyAttached==true then menuNote="Use a free, on-foot protagonist.";return end
                 borrowedHandle=h
                 if chosenCast==3 then
-                    -- Story identity is a 32-bit persistent character hash,
-                    -- not the 64-bit outfit/archetype model used for spawning.
+                    -- Query the actual CModelInfo model from the other
+                    -- character's read-only PersChar config. The catalog
+                    -- player_jason/player_lucia keys are story identifiers,
+                    -- not the actual model keys accepted by tracked spawning.
                     local ok,identity=call("PLAYER::_GET_PLAYER_CHARACTER_HASH","i32->u32",0)
-                    if ok and identity==0x072B3FF4 then activeGuest=LUCIA
-                    elseif ok and identity==0xD058819F then activeGuest=JASON
-                    else
-                        local om,model=call("ENTITY::GET_ENTITY_MODEL","h->u64",h)
-                        if om and type(model)=="string" and string.upper(model)==string.upper(JASON) then activeGuest=LUCIA
-                        elseif om and type(model)=="string" and string.upper(model)==string.upper(LUCIA) then activeGuest=JASON
-                        else borrowedHandle=nil;menuNote="Story protagonist could not be identified.";host.log("Story identity unavailable: "..tostring(identity));return end
+                    local target=0
+                    if ok and identity==0x072B3FF4 then target=0xD058819F
+                    elseif ok and identity==0xD058819F then target=0x072B3FF4
+                    else borrowedHandle=nil;menuNote="Story protagonist could not be identified.";host.log("Story identity unavailable: "..tostring(identity));return end
+                    local om,model=call("PERSCHAR::_GET_PERSCHAR_MODEL_NAME","u32->u64",target)
+                    if not om or type(model)~="string" or model=="0x0000000000000000" then
+                        borrowedHandle=nil;menuNote="Other protagonist model unavailable.";host.log("PersChar model read failed: "..tostring(model));return
                     end
-                    host.log("Other protagonist copy: "..(activeGuest==JASON and "Jason" or "Lucia").." (read-only story identity "..tostring(identity)..").")
+                    activeGuest=model
+                    host.log("Other protagonist copy: "..(target==0x072B3FF4 and "Jason" or "Lucia").." with resolved model "..model)
                 end
             end
             director=Core.new(host,{count=chosenCount,radius=activeRadius,forward=borrowedHandle and activeRadius or math.max(6.5,activeRadius+2.5),borrowed=borrowedHandle})
@@ -665,7 +673,13 @@ vise.on_tick(function(dt:number)
         elseif right and menuRow>=2 and menuRow<=5 then menuAction(1) end
     end
     -- Ordinary Lua errors must release the borrowed player immediately.
+    local guestBefore=activeGuest
+    local wasActive=director.state~="idle"
     local ok,why=pcall(function() director:tick(dt);tick(dt) end)
+    if ok and guestBefore and wasActive and director.state=="idle" and string.find(director.abortReason or "","spawn",1,true) then
+        menuOpen=true;menuNote="Partner spawn refused by engine. Retry.";menuRow=1
+        activeGuest=nil;guestRequest=nil;borrowedHandle=nil
+    end
     if not ok then
         host.log("Dance callback failed: "..tostring(why))
         if borrowedActive and borrowedHandle then host.stopCustom(borrowedHandle) end
@@ -684,7 +698,7 @@ if vise.ui and vise.ui.on_hud then
         rect(x,y,width,height,.025,.04,.055,.96);rect(x,y,width*.34,4*scale,.06,.36,.83,1)
         rect(x+width*.34,y,width*.33,4*scale,.98,.80,.10,1);rect(x+width*.67,y,width*.33,4*scale,.87,.10,.20,1)
         txt(x+16*scale,y+16*scale,"H O R A  /  V I C E  C I T Y",1,.89,.53)
-        txt(x+16*scale,y+41*scale,"DANCE STUDIO  |  v0.7.1",.63,.78,.85)
+        txt(x+16*scale,y+41*scale,"DANCE STUDIO  |  v0.7.2",.63,.78,.85)
         local live=director.state~="idle"
         local rows={{live and "Opreste hora" or "Porneste hora",live and stage or "START"},{"Dansatori",tostring(chosenCount)},{"Coregrafie",styleNames[chosenStyle]},{"Tempo",tostring(chosenBpm).." BPM"},{"Participare",castNames[chosenCast]},{"Inchide meniul","BACK"}}
         for i,row in ipairs(rows) do
@@ -699,4 +713,4 @@ if vise.ui and vise.ui.on_hud then
     end)
 end
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload();clearPivot();if pivotRequest then host.release(pivotRequest);pivotRequest=nil end end end)
-host.log("v0.7.1 Hora Studio ready: Ctrl+Shift+I opens the dance menu. Stop U/H/J first.")
+host.log("v0.7.2 Hora Studio ready: Ctrl+Shift+I opens the dance menu. Stop U/H/J first.")

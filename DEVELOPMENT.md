@@ -75,3 +75,6 @@ User approved the v0.6.4 dance and requested Jason/Lucia, preferring the real co
 
 ## v0.7.1 other protagonist selection
 User confirmed opt-in real-player + NPC mode works and release log confirmed real player retained/unfrozen. Model comparison rejected the active protagonist because gameplay model/outfit key differs from the catalog spawn model. Read story identity via `PLAYER::_GET_PLAYER_CHARACTER_HASH` (`i32->u32`, slot 0) as documented in the official VISE v1.2.2 `scripts/examples/protagonist_switcher.luau`. Jason persChar 0x072B3FF4 -> spawn Lucia copy; Lucia persChar 0xD058819F -> spawn Jason copy. No protagonist switching, no story actor lookup/relocation, no save changes. Keep model comparison only as fallback.
+
+## v0.7.2 live PersChar model resolution
+v0.7.1 identified the active Lucia correctly (3495461279 / 0xD058819F) and selected Jason, but tracked spawn state failed for the player_jason name hash. Official VISE v1.2.2 `docs/re-deep/player-swap-and-mods-1.0.2.1.md` documents `PERSCHAR::_GET_PERSCHAR_MODEL_NAME(u32->u64)` as the read-only config lookup returning the true CModelInfo model, distinct from the protagonist identifier. Use the returned model for the tracked copy; log chosen hash and spawn status, show a menu error if refused. Never touch the actual partner actor.
