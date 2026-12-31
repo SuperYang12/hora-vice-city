@@ -97,3 +97,7 @@ Live feedback confirms stage props and musicians but ground fallback and raised 
 ## v0.9.3 Terrain compensation
 Open beach refused due to overly strict height spread, now search nearby sites, level deck and add bounded foundation supports. Strict lint and compilation passed. Installed exact file with rollback.
 
+
+## v0.9.4 Stage radio routing
+Measured raised deck confirmed in v0.9.3 log. Added native radio emitter transfer and independent state machine: verify successful station tune and active emitter before personal radio off, restore on stop/failure, one emitter to avoid doubling. 6/6 radio tests, 7/7 layout checks, clean type check and strict VISE lint. Separate stage hot reload requires stage stopped.
+

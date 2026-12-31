@@ -28,3 +28,7 @@ Live v0.9.1 confirmed three actors and all listed props; initial platform bounds
 ## v0.9.3 Terrain compensation
 Live v0.9.2 rejected open beach due to .24 m relief limit. Search eight nearby locations, accept up to 1.25 m measured relief, keep deck horizontal and add up to 24 extra tracked downhill supports. Do not use ground fallback on a steep site. Compile and strict validator passed; actual placement and performance still need testing.
 
+
+## v0.9.4 Stage radio routing
+Live 0.9.3 built a plywood stage 8.78 x 4.97 m and .98 m high, three foundation supports, all three actors. Existing radio plugin has native game_sound and spatial_sound enabled. New stage radio module reads current player station hash, attempts owned stage monitors or radio/portable speaker, checks tuned station and active entity radio for two polls, then turns off personal radio. On stop or exhausted candidates, restore only if personal radio was disabled by this module. No source fetching, audio recording, copying or generation; uses existing in-game playback. Six mocked lifecycle checks, seven layout checks, static typing/compile and strict validation passed. Need live audible confirmation, especially custom stations, and confirmation that stopping restores headphones.
+

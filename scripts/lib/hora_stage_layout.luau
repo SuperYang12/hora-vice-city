@@ -32,6 +32,8 @@ function M.plan():{any}
         {key="drums",model="0x21D04418ACC5300D",x=2.1,y=.45}, -- vise-validate: model-hash
         {key="speaker_left",model="0x5FBFAF5625BAE5BD",x=-3.5,y=-1.4,flip=true}, -- vise-validate: model-hash
         {key="speaker_right",model="0x5FBFAF5625BAE5BD",x=3.5,y=-1.4,flip=true}, -- vise-validate: model-hash
+        {key="stage_radio",model="0xCFB4AD68C80E22A4",x=0,y=1.30}, -- vise-validate: model-hash
+        {key="portable_radio",model="0x0BC2D03B8F26694C",x=.55,y=1.30}, -- vise-validate: model-hash
         {key="light_left",model="0xEBB81FCE0930B766",x=-3.3,y=1.55}, -- vise-validate: model-hash
         {key="light_right",model="0xEBB81FCE0930B766",x=3.3,y=1.55}, -- vise-validate: model-hash
     }
