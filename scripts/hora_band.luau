@@ -1,10 +1,20 @@
 --!strict
--- Hora Festival Stage v0.9.1 experimental. Independent of the circle director.
+-- Hora Festival Stage v0.9.2 experimental. Independent of the circle director.
 -- Ctrl+Shift+B toggles the stage 25 m ahead, facing the player.
 local Layout=require("hora_stage_layout")
 local R=require("hora_rig")
 local native=vise.native
-local PLATFORM="0xDFEAA99A9CE42E87" -- vise-validate: model-hash
+-- Real catalog stock pieces, priority for rectangular flat plywood stacks.
+local DECK_MODELS={
+    {model="0x6C0DA6B3A572B265",name="plywood_stack_01a"}, -- vise-validate: model-hash
+    {model="0xCF44281CABEE0D45",name="plywood_stack_02a"}, -- vise-validate: model-hash
+    {model="0xBCDAC17BB631FF2D",name="pallet_pile_01a"}, -- vise-validate: model-hash
+    {model="0xC0D0D83948C1A80A",name="pallet_pile_01b"}, -- vise-validate: model-hash
+    {model="0x38998D629DA1AB62",name="pallet_pile_02a"}, -- vise-validate: model-hash
+    {model="0xBF3498F646051A87",name="pallet_stack_01a"}, -- vise-validate: model-hash
+    {model="0xDFEAA99A9CE42E87",name="platform_01a"}, -- vise-validate: model-hash
+}
+local deckChoice=1
 local CAST={"0x005EECF9D1881384","0xB54CFC21ABEA6939","0x885AFD55813398D7"} -- vise-validate: model-hash
 local function call(name:string,sig:string,...:any):(boolean,...any) return pcall(native.call,name,sig,...) end
 local function log(s:string) vise.log("[HoraBand] "..s) end
@@ -70,6 +80,15 @@ local function addBandPlan()
     table.insert(plan,{key="pianist",role="pianist",model=CAST[2],x=-2.15,y=.95,instrument="keys"})
     table.insert(plan,{key="drummer",role="drummer",model=CAST[3],x=2.1,y=1.3,instrument="drums"})
 end
+local function nextDeck()
+    while deckChoice<=#DECK_MODELS do
+        local m=DECK_MODELS[deckChoice];deckChoice+=1
+        status="Testing deck: "..m.name
+        if queue({key="deck_probe",model=m.model,name=m.name},Layout.world(anchor,0,0,anchor.z+.1)) then return end
+    end
+    log("All deck candidates unavailable/unsuitable; ground fallback")
+    addBandPlan();status="No suitable deck; ground-level band."
+end
 local function start()
     local h=player();if not h then return end
     local ok,foot=call("PED::IS_PED_ON_FOOT","h->b",h);if not ok or not foot then status="Stand on foot on open sand.";log(status);return end
@@ -85,7 +104,7 @@ local function start()
     end end
     if hi-lo>.24 then anchor=nil;status="Stage site is uneven. Move elsewhere.";log(status);return end
     a.z=hi;surface=hi;deck=false;index=1;elapsed=0;liveTime=0;cursor=1;acc=0;state="building";status="Loading platform..."
-    if not queue({key="deck_probe",model=PLATFORM},Layout.world(a,0,0,hi+1)) then addBandPlan();status="Platform refused; ground-level band." end
+    deckChoice=1;nextDeck()
 end
 local function bone(h:string,name:string,x:number,y:number,z:number):any
     local ok,a,b,c=call("PED::GET_PED_BONE_COORDS","h,u32,v3->v3",h,vise.joaat(name),x,y,z)
@@ -118,15 +137,16 @@ end
 local function complete(h:string,item:any,p:any)
     table.insert(owned,h)
     if item.key=="deck_probe" then
-        local d=bounds(PLATFORM);local lay=Layout.deck(d)
+        local d=bounds(item.model);local lay=Layout.deck(d)
+        if d then log(string.format("Deck %s bounds %.2f x %.2f x %.2f",item.name,d.max.x-d.min.x,d.max.y-d.min.y,d.max.z-d.min.z)) else log("Deck bounds unavailable: "..item.name) end
         if lay then
             local t=lay.tiles[1];local w=Layout.world(anchor,t.x,t.y,anchor.z+t.z)
             if configure(h,w) then
-                deck=true;surface=anchor.z+lay.h;log(string.format("Platform %.2fx%.2f m, %d tiles, %.2f m high",lay.w,lay.l,#lay.tiles,lay.h))
-                for i=2,#lay.tiles do local part=lay.tiles[i];table.insert(plan,{key="tile"..i,model=PLATFORM,x=part.x,y=part.y,z=anchor.z+part.z,tile=true}) end
+                deck=true;surface=anchor.z+lay.h;log(string.format("Stage %s %.2fx%.2f m, %d tiles, %.2f m high",item.name,lay.w,lay.l,#lay.tiles,lay.h))
+                for i=2,#lay.tiles do local part=lay.tiles[i];table.insert(plan,{key="tile"..i,model=item.model,x=part.x,y=part.y,z=anchor.z+part.z,tile=true}) end
             end
         end
-        if not deck then remove(h);table.remove(owned);log("Platform bounds unsuitable; ground festival fallback") end
+        if not deck then remove(h);table.remove(owned);log("Deck rejected: "..item.name);nextDeck();return end
         addBandPlan();return
     end
     if item.role then
@@ -139,8 +159,9 @@ local function complete(h:string,item:any,p:any)
     if not d or d.max.x-d.min.x>4 or d.max.y-d.min.y>4 or d.max.z-d.min.z>4 then log("Prop bounds unavailable or oversized: "..item.key);remove(h);table.remove(owned);return end
     local floor=surface
     if item.support then local base=props[item.support];if not base then remove(h);table.remove(owned);return end;floor=base.top end
-    local w=Layout.world(anchor,item.x+(d.min.x+d.max.x)*.5,item.y+(d.min.y+d.max.y)*.5,floor-d.min.z)
-    w.heading=(anchor.heading+math.pi)%(2*math.pi)
+    local sign=item.flip and -1 or 1
+    local w=Layout.world(anchor,item.x+sign*(d.min.x+d.max.x)*.5,item.y+sign*(d.min.y+d.max.y)*.5,floor-d.min.z)
+    w.heading=(anchor.heading+(item.flip and 0 or math.pi))%(2*math.pi)
     if not configure(h,w) then remove(h);table.remove(owned);return end
     props[item.key]={h=h,x=item.x,y=item.y,top=floor+d.max.z-d.min.z,floor=floor,d=d};log(string.format("%s placed; height %.2f",item.key,d.max.z-d.min.z))
 end
@@ -155,7 +176,7 @@ local function advance(dt:number)
         local q=pending;pending=nil;call("VISE::_CREATE_RELEASE","u32->",q.id)
         if state=="draining" then if ok and st==2 then remove(h) end;state="idle";return end
         if ok and st==2 and exists(h) and h~=player() then complete(h,q.item,q.p)
-        elseif q.item.key=="deck_probe" then addBandPlan();log("Deck model did not stream; ground fallback")
+        elseif q.item.key=="deck_probe" then log("Deck model did not stream: "..q.item.name);nextDeck()
         elseif q.item.tile then cleanup("platform tile missing");return
         else log("Unavailable: "..q.item.key) end
         return
@@ -245,4 +266,4 @@ end) end
 vise.on_unload(function(reason)
     if reason~="shutdown" and native.available() then cleanup("unload");if pending then call("VISE::_CREATE_RELEASE","u32->",pending.id);pending=nil end end
 end)
-log("v0.9.1 ready: Hora Studio or Ctrl+Shift+B toggles independent stage. Stand on flat sand, 25 m clear ahead.")
+log("v0.9.2 ready: Hora Studio or Ctrl+Shift+B toggles independent stage. Stand on flat sand, 25 m clear ahead.")

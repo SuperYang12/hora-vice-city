@@ -89,3 +89,7 @@ Catalog-backed stage props and three procedural band performers; separate hotkey
 ## v0.9.1 Unified Festival Studio
 Added independent band export/status and seventh menu row. Stage remains separate; no changes to hora rig or choreography. Tested compilation and strict VISE lint; both passed. Existing scripts backed up and runtime hashes matched.
 
+
+## v0.9.2 Raised deck
+Live feedback confirms stage props and musicians but ground fallback and raised keyboard. Alternate modular deck trial using real catalog models, dimensions logged, self-standing keyboard and rotated monitors. Tests passed, hot install after manual stage stop with verified backups.
+

@@ -20,3 +20,7 @@ Ctrl+Shift+B starts/stops a separate stage 25 m in front of the current on-foot 
 ## v0.9.1 Unified Festival Studio
 Ctrl+Shift+I opens the same menu for both independent modules; row 6 starts/stops the stage even when a circle is active. The stage script exposes latched status/toggle exports, uses its own tick for native calls, reports loading/live/cleanup, and retains Ctrl+Shift+B as optional backup. Previous files backed up before hot reload. Strict validation and compilation passed.
 
+
+## v0.9.2 Raised deck
+Live v0.9.1 confirmed three actors and all listed props; initial platform bounds rejected. Try seven measured stock rectangular deck models, prioritize flat plywood stacks, build at least 8 x 4.2 m and .68 m high in bounded layers (max 48 props), log exact chosen dimensions. Keyboard already includes stand; remove redundant table and face monitor speakers toward band. Live raised deck still needs verification. Layout tests, compile, type check and strict validator passed.
+

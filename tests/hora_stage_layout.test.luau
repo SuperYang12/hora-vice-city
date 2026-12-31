@@ -1,7 +1,7 @@
 local L=require("../scripts/lib/hora_stage_layout")
 local function v(x,y,z) return {x=x,y=y,z=z} end
 local b=L.bounds(v(-1,-1.5,-.1),v(1,1.5,.4)); assert(b)
-local d=L.deck(b);assert(d and d.w>=7.5 and d.l>=4 and #d.tiles==8 and d.h==.5)
+local d=L.deck(b);assert(d and d.w>=8 and d.l>=4.2 and #d.tiles==16 and d.h==1 and d.layers==2)
 assert(not L.deck(L.bounds(v(-.1,-.1,0),v(.1,.1,.2))))
 assert(not L.deck(L.bounds(v(-1,-1,0),v(1,1,2))))
 assert(not L.bounds(v(0,0,0),v(0,0,0)))
