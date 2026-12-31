@@ -16,3 +16,7 @@ Ctrl+Shift+B starts/stops a separate stage 25 m in front of the current on-foot 
 
 ## Validation
 7/7 stage layout checks, 18/18 circle lifecycle tests, 6/6 choreography tests; Luau stage script compiles; pure layout passes static type check; strict VISE validator zero errors/warnings. Live validation is still required: start/stop once without hora, inspect platform and props, note any missing model, test musician hands on camera, then start with 8 dancers before 50. Check frame rate. On abnormal behavior toggle Ctrl+Shift+B to stop only this stage.
+
+## v0.9.1 Unified Festival Studio
+Ctrl+Shift+I opens the same menu for both independent modules; row 6 starts/stops the stage even when a circle is active. The stage script exposes latched status/toggle exports, uses its own tick for native calls, reports loading/live/cleanup, and retains Ctrl+Shift+B as optional backup. Previous files backed up before hot reload. Strict validation and compilation passed.
+

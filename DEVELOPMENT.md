@@ -85,3 +85,7 @@ User requested 50 dancers. Verified v0.7.2 resolved Jason model 0xFBF1DAE41545B7
 ## v0.9.0 Festival stage experiment
 Catalog-backed stage props and three procedural band performers; separate hotkey and tracked ownership, bounded deck plan, flat-ground checks and graceful fallback. No game assets or music distributed. 7/7 layout checks, 18/18 lifecycle and 6/6 choreography tests pass, compile and strict validation clean. See docs/HORA-STAGE.md. Live visuals/animation/FPS not yet validated.
 
+
+## v0.9.1 Unified Festival Studio
+Added independent band export/status and seventh menu row. Stage remains separate; no changes to hora rig or choreography. Tested compilation and strict VISE lint; both passed. Existing scripts backed up and runtime hashes matched.
+

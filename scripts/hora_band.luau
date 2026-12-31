@@ -1,5 +1,5 @@
 --!strict
--- Hora Festival Stage v0.9.0 experimental. Independent of the circle director.
+-- Hora Festival Stage v0.9.1 experimental. Independent of the circle director.
 -- Ctrl+Shift+B toggles the stage 25 m ahead, facing the player.
 local Layout=require("hora_stage_layout")
 local R=require("hora_rig")
@@ -206,12 +206,20 @@ local function perform(a:any,t:number)
     end
     if next(bones) then pcall(vise.anim.pose.set_many,a.h,bones,{weight=1,additive=false,ttl_ms=1200}) end
 end
-local held=false;local flash=0
+local held=false;local flash=0;local queued=false
+-- Exported actions are latched; all native work stays on this script's tick.
+if vise.exports and vise.exports.provide then
+    vise.exports.provide("hora.band.status",function() return state,status end)
+    vise.exports.provide("hora.band.toggle",function()
+        if state=="draining" or queued then return false end
+        queued=true;return true
+    end)
+end
 vise.on_tick(function(dt:number)
     if not native.available() then return end
     dt=math.clamp(dt,0,.15);flash=math.max(0,flash-dt)
     local key=vise.input.is_down(0x11) and vise.input.is_down(0x10) and vise.input.is_down(0x42)
-    if key and not held then if state=="idle" then start() else cleanup("manual") end;flash=6 end;held=key
+    if (key and not held) or queued then queued=false;if state=="idle" then start() elseif state~="draining" then cleanup("manual") end;flash=6 end;held=key
     local ok,why=pcall(function()
         if state=="building" or state=="draining" then advance(dt);flash=2 end
         if state=="live" then
@@ -237,4 +245,4 @@ end) end
 vise.on_unload(function(reason)
     if reason~="shutdown" and native.available() then cleanup("unload");if pending then call("VISE::_CREATE_RELEASE","u32->",pending.id);pending=nil end end
 end)
-log("v0.9.0 ready: Ctrl+Shift+B toggles independent stage. Stand on flat sand, 25 m clear ahead.")
+log("v0.9.1 ready: Hora Studio or Ctrl+Shift+B toggles independent stage. Stand on flat sand, 25 m clear ahead.")
