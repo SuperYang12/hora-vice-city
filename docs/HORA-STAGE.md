@@ -40,3 +40,7 @@ V0.9.4 native tune and on calls were accepted on all props, but exact station ve
 ## v0.9.6 Station selector and festival gain
 User could not select headphone radio, so add menu row with Auto, existing custom stations YouTube 1/2/3 (verified local permanent IDs 2/3/4 and upstream VIP_RADIO_CUSTOM hash convention), and Off. Manual station choice requires no active headset. Only mute personal radio after confirmed exact station; restore on exit. Entity-volume request 0-300%, default 200% (engine may clamp; no guaranteed gain). No URLs, source retrieval, music assets or global volume changes. 8/8 mock state tests; compile/typecheck and strict lint pass. Native output and controller verification remain open.
 
+
+## v0.10.0 Visual-only stage (current)
+User preferred existing headphone radio. Removed experimental stage radio controls, emitter props, routing and boost entirely; previous variants remain in Git history and rollback files. Visual platform, terrain compensation, instruments, performers, unified menu and choreography retained. Disable ambient and scripted speech on tracked festival actors only with STOP_PED_SPEAKING, SET_IS_SCRIPTED_SPEECH_DISABLED and initial STOP_CURRENT_PLAYING_AMBIENT_SPEECH. No borrowed player or ambient NPC speech changes. 18/18 lifecycle, 6/6 choreography, 7/7 layout checks, compile and strict validation passed; listen in-game to verify. Prior radio restore returned false, so select headphone radio normally if needed, no active routing remains.
+

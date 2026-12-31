@@ -1,9 +1,8 @@
 --!strict
--- Hora Festival Stage v0.9.6 experimental. Independent of the circle director.
+-- Hora Festival Stage v0.10.0 visual-only. Independent of the circle director.
 -- Ctrl+Shift+B toggles the stage 25 m ahead, facing the player.
 local Layout=require("hora_stage_layout")
 local R=require("hora_rig")
-local StageRadio=require("hora_stage_radio")
 local native=vise.native
 -- Real catalog stock pieces, priority for rectangular flat plywood stacks.
 local DECK_MODELS={
@@ -54,56 +53,7 @@ local function remove(h:string)
     call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY","h,b,b->",h,true,true)
     call("ENTITY::DELETE_ENTITY","buf->",b)
 end
-local speakerVolume=200;local selectedStation=1
--- IDs are the user's existing Custom Radio station slots (2,3,4), not music URLs.
-local stationNames={"Auto (casti)","YouTube 1","YouTube 2","YouTube 3","Oprit"}
-local function preferredStation():number?
-    if selectedStation==1 then return nil end
-    if selectedStation==5 then return 0 end
-    return vise.joaat("VIP_RADIO_CUSTOM"..tostring(selectedStation))
-end
-local volumeDirty=true;local volumeTimer=0;local lastVolEmitter:any=nil;local probeState=""
-local function applyVolume(h:string):boolean
-    if not exists(h) then return false end
-    local ok,v=call("AUDIO::_SET_ENTITY_RADIO_VOLUME","h,f32,b->b",h,speakerVolume/100,false)
-    return ok and v==true
-end
-local radio=StageRadio.new({
-    selected=function()
-        local ok,s=call("AUDIO::_GET_PLAYER_RADIO_STATION_HASH","->u32")
-        local oo,on=call("AUDIO::_GET_LOCAL_PLAYER_RADIO_IS_ON","->b")
-        if not ok or not oo or type(s)~="number" or s==0 or s==0x077E9145 then return nil,false end
-        return s,on==true
-    end,
-    tune=function(h:string,station:number):boolean
-        if not exists(h) then return false end
-        local ok,on=call("AUDIO::_TURN_ENTITY_RADIO_ON","h,b->b",h,true)
-        local tuned,result=call("AUDIO::_CHANGE_ENTITY_RADIO_STATION","h,u32,b,b->b",h,station,true,false)
-        local accepted=ok and on==true and tuned and result==true
-        if not accepted then call("AUDIO::_TURN_ENTITY_RADIO_OFF","h,b->b",h,true) end
-        probeState=""
-        if accepted then volumeDirty=true;local v=applyVolume(h);log("Radio probe accepted; volume "..speakerVolume.."% result="..tostring(v)) end
-        return accepted
-    end,
-    confirm=function(h:string,station:number):boolean
-        if not exists(h) then return false end
-        local a,tuned=call("AUDIO::_GET_ENTITY_TUNED_RADIO_STATION","h->u32",h)
-        local c,active=call("AUDIO::_GET_ENTITY_RADIO_STATION","h->u32",h)
-        local b,on=call("AUDIO::_GET_ENTITY_RADIO_IS_ON","h,b->b",h,false)
-        local d,audible=call("AUDIO::_GET_ENTITY_RADIO_IS_ON","h,b->b",h,true)
-        local stateLine=string.format("wanted=%s tuned=%s active=%s on=%s audible=%s",tostring(station),tostring(tuned),tostring(active),tostring(on),tostring(audible))
-        if probeState~=stateLine then probeState=stateLine;log("Radio state "..stateLine) end
-        -- Some speaker emitters report active station, not the vehicle-style tuned flag.
-        -- Only acknowledge the exact selected hash, never an arbitrary station.
-        return (c and active==station) or (a and tuned==station and ((b and on==true) or (d and audible==true)))
-    end,
-    off=function(h:string) if exists(h) then call("AUDIO::_TURN_ENTITY_RADIO_OFF","h,b->b",h,true) end end,
-    mute=function():boolean return call("AUDIO::_TURN_LOCAL_PLAYER_RADIO_OFF","b->",true) end,
-    restore=function() local ok,v=call("AUDIO::_TURN_PLAYER_RADIO_ON","b->b",true);log("Restore headphone radio: "..tostring(ok and v==true)) end,
-    log=log,
-})
 local function cleanup(reason:string)
-    radio:stop()
     for i=#owned,1,-1 do remove(owned[i]) end
     table.clear(owned);table.clear(props);table.clear(band);table.clear(plan);index=1;anchor=nil;elapsed=0
     state=pending and "draining" or "idle";status="Stage stopped: "..reason;log(status)
@@ -185,7 +135,14 @@ local function chain(h:string,s:string):any
     local l1,l2=R.dist(b.p,c.p),R.dist(c.p,d.p);if l1<.1 or l2<.1 or l1>.8 or l2>.8 then return nil end
     return {parent=a,first=b,mid=c,last=d,names=names}
 end
+local function quietMusician(h:string,initial:boolean)
+    if h==player() or not exists(h) then return end
+    call("AUDIO::STOP_PED_SPEAKING","h,b->",h,true)
+    call("AUDIO::SET_IS_SCRIPTED_SPEECH_DISABLED","h,b->",h,true)
+    if initial then call("AUDIO::STOP_CURRENT_PLAYING_AMBIENT_SPEECH","h,i32->",h,0) end
+end
 local function preparePed(h:string,item:any,p:any)
+    quietMusician(h,true)
     call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",h,true)
     call("TASK::CLEAR_PED_TASKS","h,b->",h,true)
     call("TASK::TASK_STAND_STILL","h,i32->",h,600000)
@@ -273,6 +230,7 @@ local function advance(dt:number)
 end
 local function perform(a:any,t:number)
     if not exists(a.h) then return end
+    if t>=(a.nextSilence or 0) then quietMusician(a.h,false);a.nextSilence=t+2 end
     if not a.l or not a.r then
         a.warm+=1;if a.warm<3 then return end
         local l=bone(a.h,"skel_l_foot",0,0,0);local r=bone(a.h,"skel_r_foot",0,0,0);local p=getpos(a.h)
@@ -308,14 +266,7 @@ end
 local held=false;local flash=0;local queued=false
 -- Exported actions are latched; all native work stays on this script's tick.
 if vise.exports and vise.exports.provide then
-    vise.exports.provide("hora.band.status",function() return state,status,speakerVolume,radio.state,stationNames[selectedStation] end)
-    vise.exports.provide("hora.band.station",function(delta:number)
-        selectedStation=(selectedStation-1+math.clamp(delta,-1,1))%5+1
-        log("Stage station selected: "..stationNames[selectedStation]);return stationNames[selectedStation]
-    end)
-    vise.exports.provide("hora.band.volume",function(delta:number)
-        speakerVolume=math.clamp(speakerVolume+math.clamp(delta,-25,25),0,300);volumeDirty=true;return speakerVolume
-    end)
+    vise.exports.provide("hora.band.status",function() return state,status end)
     vise.exports.provide("hora.band.toggle",function()
         if state=="draining" or queued then return false end
         queued=true;return true
@@ -330,14 +281,6 @@ vise.on_tick(function(dt:number)
         if state=="building" or state=="draining" then advance(dt);flash=2 end
         if state=="live" then
             liveTime+=dt;acc+=dt
-            local targets={}
-            for _,key in ipairs({"speaker_left","speaker_right","stage_radio","portable_radio"}) do if props[key] then table.insert(targets,props[key].h) end end
-            if #targets>0 then radio:tick(dt,targets,preferredStation()) end
-            volumeTimer+=dt
-            if radio.emitter and (volumeDirty or lastVolEmitter~=radio.emitter or volumeTimer>1.5) then
-                local ok=applyVolume(radio.emitter);if volumeDirty or lastVolEmitter~=radio.emitter then log("Stage volume "..speakerVolume.."%: "..tostring(ok)) end
-                volumeDirty=false;volumeTimer=0;lastVolEmitter=radio.emitter
-            end
             if acc>=.035 then acc=0;local a=band[cursor];if a then perform(a,liveTime) end;cursor=cursor%#band+1 end
             -- Two modest steady colored lights, only when this scene exists.
             if anchor and native.resolve("GRAPHICS::DRAW_LIGHT_WITH_RANGE") then
@@ -359,4 +302,4 @@ end) end
 vise.on_unload(function(reason)
     if reason~="shutdown" and native.available() then cleanup("unload");if pending then call("VISE::_CREATE_RELEASE","u32->",pending.id);pending=nil end end
 end)
-log("v0.9.6 ready: Hora Studio or Ctrl+Shift+B toggles independent stage. Stand on flat sand, 25 m clear ahead.")
+log("v0.10.0 visual-only ready: Hora Studio or Ctrl+Shift+B toggles independent stage. Stand on flat sand, 25 m clear ahead.")

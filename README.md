@@ -61,3 +61,7 @@ Select 4–50 dancers; PageUp/PageDown on the dancer row changes count by five. 
 ## Stage and band experiment (v0.9.0)
 Ctrl+Shift+B toggles an independent stage and band; see [stage controls and validation](docs/HORA-STAGE.md). Existing circle controls are unchanged. Stage and musicians require in-game verification.
 
+
+## v0.10.0 Visual-only festival (current)
+Ctrl+Shift+I opens the seven-row Festival Studio. Start/stop the visual stage independently of the 4-50 dancer circle; owned festival NPC speech is suppressed. No radio manipulation, no audio included. Select headphones normally in the game.
+

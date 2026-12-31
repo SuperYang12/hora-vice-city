@@ -109,3 +109,7 @@ Expanded diagnostics and exact station checks; entity volume slider 0-100%; exis
 ## v0.9.6 Stage station selection and gain
 Direct stage selection of already configured custom radio stations, off mode, 200% default/300% experimental entity gain. Independent headphone state and safe restoration retained. 8/8 tests, strict validation and compile/typecheck passed; hot install after stop with backups. No claim of audible gain beyond engine clamp.
 
+
+## v0.10.0 Visual-only festival and silent NPCs
+Removed stage radio experiment as requested; maintained raised platform and band appearance. Added per-owned-ped speech suppression with a live ambient-speech query; never applies to real player. Installed after both stop events; previous files backed up, removed radio module moved to disabled backup. 31 offline checks, compilation and strict VISE validation pass. Listening test pending.
+
