@@ -1,5 +1,5 @@
 --!strict
--- Hora Festival Stage v0.9.4 experimental. Independent of the circle director.
+-- Hora Festival Stage v0.9.5 experimental. Independent of the circle director.
 -- Ctrl+Shift+B toggles the stage 25 m ahead, facing the player.
 local Layout=require("hora_stage_layout")
 local R=require("hora_rig")
@@ -54,6 +54,12 @@ local function remove(h:string)
     call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY","h,b,b->",h,true,true)
     call("ENTITY::DELETE_ENTITY","buf->",b)
 end
+local speakerVolume=100;local volumeDirty=true;local volumeTimer=0;local lastVolEmitter:any=nil;local probeState=""
+local function applyVolume(h:string):boolean
+    if not exists(h) then return false end
+    local ok,v=call("AUDIO::_SET_ENTITY_RADIO_VOLUME","h,f32,b->b",h,speakerVolume/100,false)
+    return ok and v==true
+end
 local radio=StageRadio.new({
     selected=function()
         local ok,s=call("AUDIO::_GET_PLAYER_RADIO_STATION_HASH","->u32")
@@ -67,13 +73,21 @@ local radio=StageRadio.new({
         local tuned,result=call("AUDIO::_CHANGE_ENTITY_RADIO_STATION","h,u32,b,b->b",h,station,true,false)
         local accepted=ok and on==true and tuned and result==true
         if not accepted then call("AUDIO::_TURN_ENTITY_RADIO_OFF","h,b->b",h,true) end
-        log("Radio probe "..tostring(accepted));return accepted
+        probeState=""
+        if accepted then volumeDirty=true;local v=applyVolume(h);log("Radio probe accepted; volume "..speakerVolume.."% result="..tostring(v)) end
+        return accepted
     end,
     confirm=function(h:string,station:number):boolean
         if not exists(h) then return false end
         local a,tuned=call("AUDIO::_GET_ENTITY_TUNED_RADIO_STATION","h->u32",h)
+        local c,active=call("AUDIO::_GET_ENTITY_RADIO_STATION","h->u32",h)
         local b,on=call("AUDIO::_GET_ENTITY_RADIO_IS_ON","h,b->b",h,false)
-        return a and tuned==station and b and on==true
+        local d,audible=call("AUDIO::_GET_ENTITY_RADIO_IS_ON","h,b->b",h,true)
+        local stateLine=string.format("wanted=%s tuned=%s active=%s on=%s audible=%s",tostring(station),tostring(tuned),tostring(active),tostring(on),tostring(audible))
+        if probeState~=stateLine then probeState=stateLine;log("Radio state "..stateLine) end
+        -- Some speaker emitters report active station, not the vehicle-style tuned flag.
+        -- Only acknowledge the exact selected hash, never an arbitrary station.
+        return (c and active==station) or (a and tuned==station and ((b and on==true) or (d and audible==true)))
     end,
     off=function(h:string) if exists(h) then call("AUDIO::_TURN_ENTITY_RADIO_OFF","h,b->b",h,true) end end,
     mute=function():boolean return call("AUDIO::_TURN_LOCAL_PLAYER_RADIO_OFF","b->",true) end,
@@ -286,7 +300,10 @@ end
 local held=false;local flash=0;local queued=false
 -- Exported actions are latched; all native work stays on this script's tick.
 if vise.exports and vise.exports.provide then
-    vise.exports.provide("hora.band.status",function() return state,status end)
+    vise.exports.provide("hora.band.status",function() return state,status,speakerVolume,radio.state end)
+    vise.exports.provide("hora.band.volume",function(delta:number)
+        speakerVolume=math.clamp(speakerVolume+math.clamp(delta,-25,25),0,100);volumeDirty=true;return speakerVolume
+    end)
     vise.exports.provide("hora.band.toggle",function()
         if state=="draining" or queued then return false end
         queued=true;return true
@@ -304,6 +321,11 @@ vise.on_tick(function(dt:number)
             local targets={}
             for _,key in ipairs({"speaker_left","speaker_right","stage_radio","portable_radio"}) do if props[key] then table.insert(targets,props[key].h) end end
             if #targets>0 then radio:tick(dt,targets) end
+            volumeTimer+=dt
+            if radio.emitter and (volumeDirty or lastVolEmitter~=radio.emitter or volumeTimer>1.5) then
+                local ok=applyVolume(radio.emitter);if volumeDirty or lastVolEmitter~=radio.emitter then log("Stage volume "..speakerVolume.."%: "..tostring(ok)) end
+                volumeDirty=false;volumeTimer=0;lastVolEmitter=radio.emitter
+            end
             if acc>=.035 then acc=0;local a=band[cursor];if a then perform(a,liveTime) end;cursor=cursor%#band+1 end
             -- Two modest steady colored lights, only when this scene exists.
             if anchor and native.resolve("GRAPHICS::DRAW_LIGHT_WITH_RANGE") then
@@ -325,4 +347,4 @@ end) end
 vise.on_unload(function(reason)
     if reason~="shutdown" and native.available() then cleanup("unload");if pending then call("VISE::_CREATE_RELEASE","u32->",pending.id);pending=nil end end
 end)
-log("v0.9.4 ready: Hora Studio or Ctrl+Shift+B toggles independent stage. Stand on flat sand, 25 m clear ahead.")
+log("v0.9.5 ready: Hora Studio or Ctrl+Shift+B toggles independent stage. Stand on flat sand, 25 m clear ahead.")

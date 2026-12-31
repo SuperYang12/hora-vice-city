@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.9.1 Hora Studio.
+-- Hora v0.9.5 Hora Studio.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -654,15 +654,17 @@ local function pressed(k:number):boolean
     return edge
 end
 local held=false
-local bandState="unavailable";local bandPoll=0
+local bandState="unavailable";local bandPoll=0;local bandVolume=100;local bandAudio="idle"
 local function refreshBand()
     bandState="unavailable"
     if not vise.exports or not vise.exports.has or not vise.exports.call then return end
-    local ok,s=pcall(function()
+    local ok,s,_,v,ar=pcall(function()
         if vise.exports.has("hora.band.status") then return vise.exports.call("hora.band.status") end
         return "unavailable"
     end)
     if ok and type(s)=="string" then bandState=s end
+    if ok and type(v)=="number" then bandVolume=v end
+    if ok and type(ar)=="string" then bandAudio=ar end
 end
 local function toggleBand()
     refreshBand()
@@ -708,7 +710,13 @@ local function menuAction(delta:number)
             if director:start(true) then menuOpen=false;menuNote="Preparing the circle..." else menuNote="Stand on flat sand, on foot." end
         else menuNote="Rig API unavailable." end
     elseif menuRow==6 then toggleBand()
-    elseif menuRow==7 then menuOpen=false
+    elseif menuRow==7 then
+        if vise.exports and vise.exports.has and vise.exports.has("hora.band.volume") then
+            local ok,v=pcall(vise.exports.call,"hora.band.volume",delta*5)
+            if ok and type(v)=="number" then bandVolume=v;menuNote="Stage speakers: "..v.."%" end
+        else menuNote="Stage volume unavailable." end
+    elseif menuRow==8 then menuNote="HOME previous | END next | PAUSE play/pause"
+    elseif menuRow==9 then menuOpen=false
     elseif not idle then menuNote="Stop the circle before changing settings."
     elseif menuRow==2 then chosenCount=math.clamp(chosenCount+delta,4,50)
     elseif menuRow==3 then chosenStyle=(chosenStyle-1+delta)%2+1;chosenBpm=chosenStyle==1 and 145 or 115
@@ -733,11 +741,11 @@ vise.on_tick(function(dt:number)
         if pageUp and menuRow==2 then menuAction(5)
         elseif pageDown and menuRow==2 then menuAction(-5)
         elseif back or esc then menuOpen=false
-        elseif up then menuRow=(menuRow-2)%7+1
-        elseif dn then menuRow=menuRow%7+1
+        elseif up then menuRow=(menuRow-2)%9+1
+        elseif dn then menuRow=menuRow%9+1
         elseif enter then menuAction(1)
-        elseif left and menuRow>=2 and menuRow<=5 then menuAction(-1)
-        elseif right and menuRow>=2 and menuRow<=5 then menuAction(1) end
+        elseif left and ((menuRow>=2 and menuRow<=5) or menuRow==7) then menuAction(-1)
+        elseif right and ((menuRow>=2 and menuRow<=5) or menuRow==7) then menuAction(1) end
     end
     -- Ordinary Lua errors must release the borrowed player immediately.
     local guestBefore=activeGuest
@@ -759,7 +767,7 @@ if vise.ui and vise.ui.on_hud then
         local w,h=vise.ui.viewport_size();if not w or not h or w<=0 or h<=0 then return end
         local ui=vise.ui;local scale=math.clamp(h/900,.75,1.25)
         local x,y=math.max(18,w*.035),math.max(18,h*.07)
-        local width=math.min(w*.58,520*scale);local rh=39*scale;local height=414*scale
+        local width=math.min(w*.58,520*scale);local rh=39*scale;local height=492*scale
         local function rect(a:number,b:number,c:number,d:number,r:number,g:number,bl:number,alpha:number) ui.draw_rect(a,b,c,d,r,g,bl,alpha,0) end
         local function txt(a:number,b:number,t:string,r:number,g:number,bl:number) ui.draw_text(a,b,t,r,g,bl,1) end
         if not menuOpen then
@@ -771,9 +779,9 @@ if vise.ui and vise.ui.on_hud then
         rect(x,y,width,height,.025,.04,.055,.96);rect(x,y,width*.34,4*scale,.06,.36,.83,1)
         rect(x+width*.34,y,width*.33,4*scale,.98,.80,.10,1);rect(x+width*.67,y,width*.33,4*scale,.87,.10,.20,1)
         txt(x+16*scale,y+16*scale,"H O R A  /  V I C E  C I T Y",1,.89,.53)
-        txt(x+16*scale,y+41*scale,"FESTIVAL STUDIO  |  v0.9.1",.63,.78,.85)
+        txt(x+16*scale,y+41*scale,"FESTIVAL STUDIO  |  v0.9.5",.63,.78,.85)
         local live=director.state~="idle"
-        local rows={{live and "Opreste hora" or "Porneste hora",live and stage or "START"},{"Dansatori",tostring(chosenCount)},{"Coregrafie",styleNames[chosenStyle]},{"Tempo",tostring(chosenBpm).." BPM"},{"Participare",castNames[chosenCast]},{bandState=="idle" and "Porneste scena" or (bandState=="unavailable" and "Scena indisponibila" or (bandState=="draining" and "Curatare scena" or "Opreste scena")),bandState=="live" and "LIVE" or (bandState=="building" and "LOADING" or (bandState=="draining" and "WAIT" or (bandState=="idle" and "START" or "OFF")))},{"Inchide meniul","BACK"}}
+        local rows={{live and "Opreste hora" or "Porneste hora",live and stage or "START"},{"Dansatori",tostring(chosenCount)},{"Coregrafie",styleNames[chosenStyle]},{"Tempo",tostring(chosenBpm).." BPM"},{"Participare",castNames[chosenCast]},{bandState=="idle" and "Porneste scena" or (bandState=="unavailable" and "Scena indisponibila" or (bandState=="draining" and "Curatare scena" or "Opreste scena")),bandState=="live" and "LIVE" or (bandState=="building" and "LOADING" or (bandState=="draining" and "WAIT" or (bandState=="idle" and "START" or "OFF")))},{"Volum scena",tostring(bandVolume).."% / "..bandAudio},{"Melodii","HOME / END / PAUSE"},{"Inchide meniul","BACK"}}
         for i,row in ipairs(rows) do
             local ry=y+72*scale+(i-1)*rh
             if i==menuRow then rect(x+8*scale,ry,width-16*scale,rh-3*scale,.14,.31,.38,.96) end
@@ -786,4 +794,4 @@ if vise.ui and vise.ui.on_hud then
     end)
 end
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload();clearPivot();if pivotRequest then host.release(pivotRequest);pivotRequest=nil end end end)
-host.log("v0.9.1 Hora Studio ready: Ctrl+Shift+I opens the festival menu. Stop U/H/J first.")
+host.log("v0.9.5 Hora Studio ready: Ctrl+Shift+I opens the festival menu. Stop U/H/J first.")
