@@ -24,3 +24,7 @@ Ctrl+Shift+I opens the same menu for both independent modules; row 6 starts/stop
 ## v0.9.2 Raised deck
 Live v0.9.1 confirmed three actors and all listed props; initial platform bounds rejected. Try seven measured stock rectangular deck models, prioritize flat plywood stacks, build at least 8 x 4.2 m and .68 m high in bounded layers (max 48 props), log exact chosen dimensions. Keyboard already includes stand; remove redundant table and face monitor speakers toward band. Live raised deck still needs verification. Layout tests, compile, type check and strict validator passed.
 
+
+## v0.9.3 Terrain compensation
+Live v0.9.2 rejected open beach due to .24 m relief limit. Search eight nearby locations, accept up to 1.25 m measured relief, keep deck horizontal and add up to 24 extra tracked downhill supports. Do not use ground fallback on a steep site. Compile and strict validator passed; actual placement and performance still need testing.
+

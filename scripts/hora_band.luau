@@ -1,5 +1,5 @@
 --!strict
--- Hora Festival Stage v0.9.2 experimental. Independent of the circle director.
+-- Hora Festival Stage v0.9.3 experimental. Independent of the circle director.
 -- Ctrl+Shift+B toggles the stage 25 m ahead, facing the player.
 local Layout=require("hora_stage_layout")
 local R=require("hora_rig")
@@ -34,7 +34,7 @@ local function ground(x:number,y:number,z:number):number?
     local ok,v=call("MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD","v3,buf,buf->b",x,y,z+2,b,n)
     if not ok or not v then return nil end
     local gz,nz=buffer.readf32(b,0),buffer.readf32(n,8)
-    if gz~=gz or math.abs(gz)>2700 or nz~=nz or nz<.93 then return nil end;return gz
+    if gz~=gz or math.abs(gz)>2700 or nz~=nz or nz<.82 then return nil end;return gz
 end
 local function bounds(model:string):any
     local lo,hi=buffer.create(16),buffer.create(16)
@@ -86,7 +86,8 @@ local function nextDeck()
         status="Testing deck: "..m.name
         if queue({key="deck_probe",model=m.model,name=m.name},Layout.world(anchor,0,0,anchor.z+.1)) then return end
     end
-    log("All deck candidates unavailable/unsuitable; ground fallback")
+    log("All deck candidates unavailable/unsuitable")
+    if anchor and (anchor.relief or 0)>.24 then cleanup("No raised platform fits this slope");return end
     addBandPlan();status="No suitable deck; ground-level band."
 end
 local function start()
@@ -94,16 +95,28 @@ local function start()
     local ok,foot=call("PED::IS_PED_ON_FOOT","h->b",h);if not ok or not foot then status="Stand on foot on open sand.";log(status);return end
     local p=getpos(h);local oh,heading=call("ENTITY::GET_ENTITY_HEADING","h->f32",h)
     if not p or not oh or type(heading)~="number" then return end
-    local a=Layout.world({x=p.x,y=p.y,heading=heading},0,25,p.z);anchor=a
-    local z=ground(a.x,a.y,p.z);if not z then anchor=nil;status="No flat ground 25 m ahead.";log(status);return end
-    local lo,hi=z,z
-    for _,x in ipairs({-4,0,4}) do for _,y in ipairs({-3,0,3}) do
-        local w=Layout.world(a,x,y,z);local g=ground(w.x,w.y,z)
-        if not g then anchor=nil;status="Choose flat open sand.";log(status);return end
-        lo=math.min(lo,g);hi=math.max(hi,g)
-    end end
-    if hi-lo>.24 then anchor=nil;status="Stage site is uneven. Move elsewhere.";log(status);return end
-    a.z=hi;surface=hi;deck=false;index=1;elapsed=0;liveTime=0;cursor=1;acc=0;state="building";status="Loading platform..."
+    -- A raised deck can level modest beach slopes. Search nearby spots rather
+    -- than rejecting the entire beach for a few cm of height variation.
+    local a:any=nil;local best=math.huge
+    for _,o in ipairs({{0,25},{0,20},{-4,25},{4,25},{0,16},{0,29},{-4,20},{4,20}}) do
+        local c=Layout.world({x=p.x,y=p.y,heading=heading},o[1],o[2],p.z)
+        local z=ground(c.x,c.y,p.z)
+        if z then
+            local lo,hi=z,z;local valid=true
+            for _,x in ipairs({-4,0,4}) do for _,y in ipairs({-2.5,0,2.5}) do
+                local w=Layout.world(c,x,y,z);local g=ground(w.x,w.y,z)
+                if not g then valid=false else lo=math.min(lo,g);hi=math.max(hi,g) end
+            end end
+            if valid then
+                local spread=hi-lo;local score=spread+.025*math.abs(o[2]-25)+.025*math.abs(o[1]);log(string.format("Site %.0fm forward %.0fm side; relief %.2fm",o[2],o[1],spread))
+                if spread<=1.25 and score<best then best=score;c.z=hi-.08;c.relief=spread;c.low=lo;a=c end
+                if spread<=.25 then break end
+            end
+        end
+    end
+    if not a then anchor=nil;status="No safe beach site within 29 m.";log(status);return end
+    anchor=a;surface=a.z;deck=false;index=1;elapsed=0;liveTime=0;cursor=1;acc=0;state="building";status="Loading platform..."
+    log(string.format("Selected site relief %.2fm; compensated raised deck",a.relief))
     deckChoice=1;nextDeck()
 end
 local function bone(h:string,name:string,x:number,y:number,z:number):any
@@ -144,6 +157,21 @@ local function complete(h:string,item:any,p:any)
             if configure(h,w) then
                 deck=true;surface=anchor.z+lay.h;log(string.format("Stage %s %.2fx%.2f m, %d tiles, %.2f m high",item.name,lay.w,lay.l,#lay.tiles,lay.h))
                 for i=2,#lay.tiles do local part=lay.tiles[i];table.insert(plan,{key="tile"..i,model=item.model,x=part.x,y=part.y,z=anchor.z+part.z,tile=true}) end
+                -- On the downhill edge stack extra foundation pieces beneath
+                -- the horizontal deck. No performer or prop follows the slope.
+                local moduleH=lay.h/lay.layers;local n=math.floor(#lay.tiles/lay.layers);local supports=0
+                for i=1,n do
+                    local part=lay.tiles[i];local w=Layout.world(anchor,part.x,part.y,anchor.z)
+                    local gz=ground(w.x,w.y,anchor.z)
+                    if gz and anchor.z-gz>.14 then
+                        local needed=math.min(4,math.ceil((anchor.z-gz)/moduleH))
+                        for k=1,needed do
+                            if supports>=24 then break end
+                            supports+=1;table.insert(plan,{key="support"..supports,model=item.model,x=part.x,y=part.y,z=anchor.z+part.z-k*moduleH,tile=true})
+                        end
+                    end
+                end
+                log("Leveling foundation supports: "..supports)
             end
         end
         if not deck then remove(h);table.remove(owned);log("Deck rejected: "..item.name);nextDeck();return end
@@ -266,4 +294,4 @@ end) end
 vise.on_unload(function(reason)
     if reason~="shutdown" and native.available() then cleanup("unload");if pending then call("VISE::_CREATE_RELEASE","u32->",pending.id);pending=nil end end
 end)
-log("v0.9.2 ready: Hora Studio or Ctrl+Shift+B toggles independent stage. Stand on flat sand, 25 m clear ahead.")
+log("v0.9.3 ready: Hora Studio or Ctrl+Shift+B toggles independent stage. Stand on flat sand, 25 m clear ahead.")

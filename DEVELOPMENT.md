@@ -93,3 +93,7 @@ Added independent band export/status and seventh menu row. Stage remains separat
 ## v0.9.2 Raised deck
 Live feedback confirms stage props and musicians but ground fallback and raised keyboard. Alternate modular deck trial using real catalog models, dimensions logged, self-standing keyboard and rotated monitors. Tests passed, hot install after manual stage stop with verified backups.
 
+
+## v0.9.3 Terrain compensation
+Open beach refused due to overly strict height spread, now search nearby sites, level deck and add bounded foundation supports. Strict lint and compilation passed. Installed exact file with rollback.
+
