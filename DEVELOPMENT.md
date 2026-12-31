@@ -81,3 +81,7 @@ v0.7.1 identified the active Lucia correctly (3495461279 / 0xD058819F) and selec
 
 ## v0.8.0 Festival mode
 User requested 50 dancers. Verified v0.7.2 resolved Jason model 0xFBF1DAE41545B75D and guest tracked spawn state 2; player released normally. Extend one circle to 50 at constant adjacent chord 1.133 m (~9.02 m radius), menu defaults to 50 for first festival test; 4–50 selectable, page keys ±5. VISE v1.2.2 pose source supports 4096 overrides; crowd uses up to 600 bones. Stage large actor activation, arm solves, contact sampling and pose updates in slices, keep a longer temporary pose TTL, use lower crowd key density and single parent transform. Crowd mode is experimental and may take a minute to prepare or reduce game FPS; no forced changes to ambient population or game graphics.
+
+## v0.9.0 Festival stage experiment
+Catalog-backed stage props and three procedural band performers; separate hotkey and tracked ownership, bounded deck plan, flat-ground checks and graceful fallback. No game assets or music distributed. 7/7 layout checks, 18/18 lifecycle and 6/6 choreography tests pass, compile and strict validation clean. See docs/HORA-STAGE.md. Live visuals/animation/FPS not yet validated.
+

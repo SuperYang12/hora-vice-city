@@ -1,0 +1,18 @@
+# Festival stage v0.9.0 - experimental
+
+Ctrl+Shift+B starts/stops a separate stage 25 m in front of the current on-foot protagonist. Use clear flat sand; stage artists face the starting point. Ctrl+Shift+I still controls the hora independently. For 50 dancers, start from the same position and heading for the two features, with at least 30 m of clear space ahead. No audio is included or fetched; the movements are original visual gestures at 140 BPM, not synced to a particular song.
+
+## Design
+- Verified VISE v1.2.2 `extra_catalog_data.hpp` model entries: platform, two stage speakers, two stage lights, microphone stand, folding table, piano keyboard and drum kit. No accordion or music-player scenarios confirmed. Three tracked band NPCs, with original measured skeletal arm poses, approximate drummer, pianist and singer gestures; experimental visual quality.
+- The first tracked platform is measured with `GET_MODEL_DIMENSIONS` (64-bit model, two 16-byte output buffers); tile the measured AABB to at least 7.5 x 4 m with at most 30 parts. Reject oversized/tall/thin/unstreamable platforms and use an explicitly logged ground-band fallback. All other props are placed from measured bounds; keyboard sits on its support. Sample a 3x3 flat ground grid first. Props and actors owned only by this script; one pending spawn at a time; stop drains pending request. Never change story actor, save, ambient density, weather, radio or any other mod.
+- Band is a separate `hora_band.luau` script plus `lib/hora_stage_layout.luau` (existing `hora_rig` library). Hot load only the new files, so the existing 0.8 circle can remain active. Stop band before replacing its script or changing save. Lighting: two constant soft point lights; no strobing.
+- Model bounds, stage surface quality, musician foot placement, prop orientation, instrument hand contact and actual FPS need live testing. No claim of instrument playback or exact musical synchronization. If platform geometry is unsuitable we should author an original stage mesh rather than force arbitrary map assets.
+
+## Technical sources
+- [VISE v1.2.2 model source](https://github.com/letilav0/VISE/blob/v1.2.2/plugins/vise-menu/src/extra_catalog_data.hpp)
+- [Stock scenario catalog](https://github.com/letilav0/VISE/blob/v1.2.2/plugins/vise-menu/src/scenario_catalog.hpp)
+- [Tracked create API](https://github.com/letilav0/VISE/blob/v1.2.2/docs/luau-cookbook.md)
+- [Native AABB reverse engineering](https://hexm.net/gta6-nativedb/misc/get_model_dimensions/); [point-light ABI](https://hexm.net/gta6-nativedb/graphics/draw_light_with_range/). Both match installed build native names/hashes.
+
+## Validation
+7/7 stage layout checks, 18/18 circle lifecycle tests, 6/6 choreography tests; Luau stage script compiles; pure layout passes static type check; strict VISE validator zero errors/warnings. Live validation is still required: start/stop once without hora, inspect platform and props, note any missing model, test musician hands on camera, then start with 8 dancers before 50. Check frame rate. On abnormal behavior toggle Ctrl+Shift+B to stop only this stage.

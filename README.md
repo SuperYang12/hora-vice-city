@@ -57,3 +57,7 @@ In the Studio choose Participation: `Eu + NPC-uri` or `Eu + celalalt protagonist
 
 ## Festival mode (v0.8.0)
 Select 4–50 dancers; PageUp/PageDown on the dancer row changes count by five. 50 is selected for first festival test. Find a flat, open area at least 22 m across. Larger formations prepare and update in batches; wait for the progress indicator. This is intentionally experimental on low-FPS hardware.
+
+## Stage and band experiment (v0.9.0)
+Ctrl+Shift+B toggles an independent stage and band; see [stage controls and validation](docs/HORA-STAGE.md). Existing circle controls are unchanged. Stage and musicians require in-game verification.
+
