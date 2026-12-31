@@ -26,22 +26,30 @@ function M.new(host:any):any
         self.emitter=nil;self.station=station;self.targets=targets;self.index=1;self.wait=0;self.tries=0
         self:nextCandidate()
     end
-    function self.tick(self:any,dt:number,targets:{string})
+    function self.tick(self:any,dt:number,targets:{string},desired:number?)
         self.acc+=dt;if self.acc<.25 then return end
         local step=self.acc;self.acc=0
         local selected,on=self.host.selected()
-        if on and selected and selected~=self.station then
+        if desired~=self.lastDesired then
+            self:stop();self.lastDesired=desired
+        end
+        if desired==0 then return end
+        local manual=desired~=nil
+        if manual and (self.state=="idle" or self.station~=desired) then
+            self:begin(desired,targets);return
+        end
+        if not manual and on and selected and selected~=self.station then
             -- User deliberately chose another station. Don't fight the wheel.
             self:begin(selected,targets);return
         end
-        if self.state=="idle" and on and selected then self:begin(selected,targets);return end
+        if not manual and self.state=="idle" and on and selected then self:begin(selected,targets);return end
         if self.state=="probe" then
             self.wait+=step
             if self.host.confirm(self.emitter,self.station) then self.tries+=1 else self.tries=0 end
             if self.tries>=2 then
                 -- Personal audio can only be disabled after the world entity
                 -- reports both its tuned station and its active radio state.
-                if on and selected==self.station then self.muted=self.host.mute() or self.muted end
+                if on and (manual or selected==self.station) then self.muted=self.host.mute() or self.muted end
                 self.state="active";self.wait=0;self.tries=0;self.host.log("Stage radio emitter confirmed; listening through world audio.")
             elseif self.wait>=3 then self:nextCandidate() end
         elseif self.state=="active" then
@@ -49,10 +57,10 @@ function M.new(host:any):any
                 self.tries+=1;if self.tries>=4 then self:nextCandidate() end
             else
                 self.tries=0
-                if on and selected==self.station then self.muted=self.host.mute() or self.muted end
+                if on and (manual or selected==self.station) then self.muted=self.host.mute() or self.muted end
             end
         elseif self.state=="failed" then
-            if not on then self.station=nil;self.state="idle" end
+            if not manual and not on then self.station=nil;self.state="idle" end
         end
     end
     return self

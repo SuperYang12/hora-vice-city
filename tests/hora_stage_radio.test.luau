@@ -15,4 +15,6 @@ r,h=harness({radio=true});h.personal=false;r:tick(.25,targets);assert(r.state=="
 r,h=harness({radio=true});r:tick(.25,targets);h.playing=nil;for _=1,13 do r:tick(.25,targets) end;assert(r.state=="failed" and h.personal and h.mutes==0)
 r,h=harness({radio=true});r:tick(.25,targets);r:tick(.25,targets);r:tick(.25,targets);h.playing=nil;for _=1,4 do r:tick(.25,targets) end;assert(h.personal and r.state=="failed")
 r,h=harness({radio=true});r:tick(.25,targets);r:tick(.25,targets);r:tick(.25,targets);h.station=456;h.personal=true;r:tick(.25,targets);r:tick(.25,targets);r:tick(.25,targets);assert(r.station==456 and not h.personal);r:stop();assert(h.personal)
-print("Stage radio: 6/6 state-machine tests passed")
+r,h=harness({radio=true});h.personal=false;r:tick(.25,targets,456);r:tick(.25,targets,456);r:tick(.25,targets,456);assert(r.state=="active" and r.station==456 and h.mutes==0);r:tick(.25,targets,0);assert(r.state=="idle" and not h.playing)
+r,h=harness({radio=true});r:tick(.25,targets,456);r:tick(.25,targets,456);r:tick(.25,targets,456);assert(r.state=="active" and not h.personal and r.station==456);r:stop();assert(h.personal)
+print("Stage radio: 8/8 state-machine tests passed")

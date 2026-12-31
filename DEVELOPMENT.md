@@ -105,3 +105,7 @@ Measured raised deck confirmed in v0.9.3 log. Added native radio emitter transfe
 ## v0.9.5 Stage audio controls
 Expanded diagnostics and exact station checks; entity volume slider 0-100%; existing Custom Radio controls displayed rather than undocumented injection. Validation passed, prior scripts backed up, repo commit. Live audio not claimed.
 
+
+## v0.9.6 Stage station selection and gain
+Direct stage selection of already configured custom radio stations, off mode, 200% default/300% experimental entity gain. Independent headphone state and safe restoration retained. 8/8 tests, strict validation and compile/typecheck passed; hot install after stop with backups. No claim of audible gain beyond engine clamp.
+

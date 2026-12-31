@@ -36,3 +36,7 @@ Live 0.9.3 built a plywood stage 8.78 x 4.97 m and .98 m high, three foundation 
 ## v0.9.5 Speaker volume and player controls
 V0.9.4 native tune and on calls were accepted on all props, but exact station verification failed. Check active station as well as tuned station and two on/audible flags; log changes to identify actual state. Stage emitter volume 0-100% (default 100), using script-owned entity radio volume override, not global device volume. Hora Studio has arrows for volume and shows existing configured Custom Radio 2.1.0 keys Home/End/Pause. Upstream plugin has no public direct song-control API; these native plugin shortcuts remain the supported route and depend on the plugin recognizing the selected station. No music imported/generated, no changes to Custom Radio files. Six radio tests, compilation and strict validator passed. In-game volume, verification, actual audibility and shortcuts require test.
 
+
+## v0.9.6 Station selector and festival gain
+User could not select headphone radio, so add menu row with Auto, existing custom stations YouTube 1/2/3 (verified local permanent IDs 2/3/4 and upstream VIP_RADIO_CUSTOM hash convention), and Off. Manual station choice requires no active headset. Only mute personal radio after confirmed exact station; restore on exit. Entity-volume request 0-300%, default 200% (engine may clamp; no guaranteed gain). No URLs, source retrieval, music assets or global volume changes. 8/8 mock state tests; compile/typecheck and strict lint pass. Native output and controller verification remain open.
+

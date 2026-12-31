@@ -1,5 +1,5 @@
 --!strict
--- Hora Festival Stage v0.9.5 experimental. Independent of the circle director.
+-- Hora Festival Stage v0.9.6 experimental. Independent of the circle director.
 -- Ctrl+Shift+B toggles the stage 25 m ahead, facing the player.
 local Layout=require("hora_stage_layout")
 local R=require("hora_rig")
@@ -54,7 +54,15 @@ local function remove(h:string)
     call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY","h,b,b->",h,true,true)
     call("ENTITY::DELETE_ENTITY","buf->",b)
 end
-local speakerVolume=100;local volumeDirty=true;local volumeTimer=0;local lastVolEmitter:any=nil;local probeState=""
+local speakerVolume=200;local selectedStation=1
+-- IDs are the user's existing Custom Radio station slots (2,3,4), not music URLs.
+local stationNames={"Auto (casti)","YouTube 1","YouTube 2","YouTube 3","Oprit"}
+local function preferredStation():number?
+    if selectedStation==1 then return nil end
+    if selectedStation==5 then return 0 end
+    return vise.joaat("VIP_RADIO_CUSTOM"..tostring(selectedStation))
+end
+local volumeDirty=true;local volumeTimer=0;local lastVolEmitter:any=nil;local probeState=""
 local function applyVolume(h:string):boolean
     if not exists(h) then return false end
     local ok,v=call("AUDIO::_SET_ENTITY_RADIO_VOLUME","h,f32,b->b",h,speakerVolume/100,false)
@@ -300,9 +308,13 @@ end
 local held=false;local flash=0;local queued=false
 -- Exported actions are latched; all native work stays on this script's tick.
 if vise.exports and vise.exports.provide then
-    vise.exports.provide("hora.band.status",function() return state,status,speakerVolume,radio.state end)
+    vise.exports.provide("hora.band.status",function() return state,status,speakerVolume,radio.state,stationNames[selectedStation] end)
+    vise.exports.provide("hora.band.station",function(delta:number)
+        selectedStation=(selectedStation-1+math.clamp(delta,-1,1))%5+1
+        log("Stage station selected: "..stationNames[selectedStation]);return stationNames[selectedStation]
+    end)
     vise.exports.provide("hora.band.volume",function(delta:number)
-        speakerVolume=math.clamp(speakerVolume+math.clamp(delta,-25,25),0,100);volumeDirty=true;return speakerVolume
+        speakerVolume=math.clamp(speakerVolume+math.clamp(delta,-25,25),0,300);volumeDirty=true;return speakerVolume
     end)
     vise.exports.provide("hora.band.toggle",function()
         if state=="draining" or queued then return false end
@@ -320,7 +332,7 @@ vise.on_tick(function(dt:number)
             liveTime+=dt;acc+=dt
             local targets={}
             for _,key in ipairs({"speaker_left","speaker_right","stage_radio","portable_radio"}) do if props[key] then table.insert(targets,props[key].h) end end
-            if #targets>0 then radio:tick(dt,targets) end
+            if #targets>0 then radio:tick(dt,targets,preferredStation()) end
             volumeTimer+=dt
             if radio.emitter and (volumeDirty or lastVolEmitter~=radio.emitter or volumeTimer>1.5) then
                 local ok=applyVolume(radio.emitter);if volumeDirty or lastVolEmitter~=radio.emitter then log("Stage volume "..speakerVolume.."%: "..tostring(ok)) end
@@ -347,4 +359,4 @@ end) end
 vise.on_unload(function(reason)
     if reason~="shutdown" and native.available() then cleanup("unload");if pending then call("VISE::_CREATE_RELEASE","u32->",pending.id);pending=nil end end
 end)
-log("v0.9.5 ready: Hora Studio or Ctrl+Shift+B toggles independent stage. Stand on flat sand, 25 m clear ahead.")
+log("v0.9.6 ready: Hora Studio or Ctrl+Shift+B toggles independent stage. Stand on flat sand, 25 m clear ahead.")
