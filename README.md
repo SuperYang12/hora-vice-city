@@ -54,3 +54,6 @@ Pinned primary references: [VISE v1.2.2](https://github.com/letilav0/VISE/releas
 
 ## Player participation (v0.7.0)
 In the Studio choose Participation: `Eu + NPC-uri` or `Eu + celalalt protagonist`. Start on foot, on a clear flat beach, away from story missions. Leave movement controls untouched while the circle forms. Your actual protagonist is a borrowed actor, and if selected the other protagonist is a newly tracked NPC copy. Stop through the menu or use Ctrl+Shift+End for emergency player release. No save operations or character switching performed by the script.
+
+## Festival mode (v0.8.0)
+Select 4–50 dancers; PageUp/PageDown on the dancer row changes count by five. 50 is selected for first festival test. Find a flat, open area at least 22 m across. Larger formations prepare and update in batches; wait for the progress indicator. This is intentionally experimental on low-FPS hardware.

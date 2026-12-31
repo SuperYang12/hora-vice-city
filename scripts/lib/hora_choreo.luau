@@ -38,7 +38,7 @@ local function path(t:number):number
     return cycle*total+(2*u3-3*u2+1)*a+(u3-2*u2+u)*m0+(-2*u3+3*u2)*b+(u3-u2)*m1
 end
 function M.radius(count:number):number
-    count=math.clamp(math.floor(count),4,12)
+    count=math.clamp(math.floor(count),4,50)
     return 1.133/(2*math.sin(math.pi/count))
 end
 function M.duration(style:number,bpm:number):number
@@ -48,7 +48,8 @@ function M.angle(style:number,time:number,bpm:number,radius:number):number
     if style==1 then return path(time*math.clamp(bpm,90,170)/60)/radius end
     local period=M.duration(style,bpm)
     local speed=.5624*(bpm/115)/radius
-    return time*speed+.012*math.sin(time/period*math.pi*4)
+    local accent=math.min(.012,speed*period/(4*math.pi)*.45)
+    return time*speed+accent*math.sin(time/period*math.pi*4)
 end
 function M.foot(style:number,phase:number,leg:number,bpm:number,radius:number):(number,number,number)
     if style~=1 then

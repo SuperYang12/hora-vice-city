@@ -78,3 +78,6 @@ User confirmed opt-in real-player + NPC mode works and release log confirmed rea
 
 ## v0.7.2 live PersChar model resolution
 v0.7.1 identified the active Lucia correctly (3495461279 / 0xD058819F) and selected Jason, but tracked spawn state failed for the player_jason name hash. Official VISE v1.2.2 `docs/re-deep/player-swap-and-mods-1.0.2.1.md` documents `PERSCHAR::_GET_PERSCHAR_MODEL_NAME(u32->u64)` as the read-only config lookup returning the true CModelInfo model, distinct from the protagonist identifier. Use the returned model for the tracked copy; log chosen hash and spawn status, show a menu error if refused. Never touch the actual partner actor.
+
+## v0.8.0 Festival mode
+User requested 50 dancers. Verified v0.7.2 resolved Jason model 0xFBF1DAE41545B75D and guest tracked spawn state 2; player released normally. Extend one circle to 50 at constant adjacent chord 1.133 m (~9.02 m radius), menu defaults to 50 for first festival test; 4–50 selectable, page keys ±5. VISE v1.2.2 pose source supports 4096 overrides; crowd uses up to 600 bones. Stage large actor activation, arm solves, contact sampling and pose updates in slices, keep a longer temporary pose TTL, use lower crowd key density and single parent transform. Crowd mode is experimental and may take a minute to prepare or reduce game FPS; no forced changes to ambient population or game graphics.

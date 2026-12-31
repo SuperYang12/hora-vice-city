@@ -3,10 +3,10 @@ local Core=require("../scripts/lib/hora_core")
 local passed=0
 local function test(name,fn) local ok,e=pcall(fn);if not ok then error(name..": "..tostring(e)) end;passed+=1;print("PASS "..name) end
 local function near(a,b,t) assert(math.abs(a-b)<t,tostring(a).." != "..tostring(b)) end
-test("4 to 12 dancers preserve constant adjacent chord",function()
-    for n=4,12 do
-        local radius=C.radius(n);assert(radius>=.75 and radius<4.5)
-        local pts=Core.formation(3,5,1,0,n,radius,6.5);assert(#pts==n)
+test("4 to 50 dancers preserve constant adjacent chord",function()
+    for n=4,50 do
+        local radius=C.radius(n);assert(radius>=.75 and radius<10)
+        local pts=Core.formation(3,5,1,0,n,radius,math.max(6.5,radius+2.5));assert(#pts==n)
         for i,p in ipairs(pts) do local q=pts[i%n+1];near(math.sqrt((p.x-q.x)^2+(p.y-q.y)^2),1.133,1e-5) end
     end
 end)
@@ -46,7 +46,7 @@ test("all pose samples finite, bounded and periodic",function()
 end)
 test("party trajectory monotonic across supported tempos",function()
     for _,bpm in ipairs({90,115,170}) do
-        for n=4,12 do local r=C.radius(n);local last=0
+        for n=4,50 do local r=C.radius(n);local last=0
             for i=1,1000 do local a=C.angle(2,i/100,bpm,r);assert(a>last);last=a end
         end
     end

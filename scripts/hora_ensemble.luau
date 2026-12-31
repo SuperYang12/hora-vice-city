@@ -1,5 +1,5 @@
 --!strict
--- Hora v0.7.2 Hora Studio.
+-- Hora v0.8.0 Hora Studio.
 -- Ctrl+Shift+I: rig-aware ensemble.
 -- Native contracts pinned to VISE 1.2.2 / build 1.0.2.1.
 local Core=require("hora_core")
@@ -198,12 +198,12 @@ function host.stopCustom(h:string)
         return
     end
     if pivot and exists(h) then call("ENTITY::DETACH_ENTITY","h,b,b->",h,true,true) end
-    if vise.anim and vise.anim.pose and vise.anim.pose.clear_all and exists(h) then pcall(vise.anim.pose.clear_all,h) end
+    if vise.anim and vise.anim.pose and vise.anim.pose.clear and exists(h) then pcall(vise.anim.pose.clear,h) end
     if exists(h) then call("ENTITY::FREEZE_ENTITY_POSITION","h,b->",h,false) end
 end
 function host.startStock(h:string):boolean return false end
 local director=Core.new(host,{count=8,radius=Choreo.radius(8),forward=6.5})
-local chosenCount,chosenStyle,chosenBpm=8,1,145
+local chosenCount,chosenStyle,chosenBpm=50,1,145
 local chosenCast=1
 local castNames={"NPC-uri","Eu + NPC-uri","Eu + celalalt protagonist"}
 local activeStyle,activeBpm,activeRadius=1,145,Choreo.radius(8)
@@ -215,6 +215,13 @@ local stage="idle";local elapsed=0;local motionTime=0;local acc=0;local sampleId
 local badGrip=0
 local updateCount=0
 local cycleSamples=144
+local crowd=false
+local poseCursor=1
+local solveCursor=1
+local solveNext="contact"
+local solveReason=""
+local measureCursor=1
+local measureSum,measureMax,measureValid=0,0,0
 local cycleDuration=Choreo.duration(activeStyle,activeBpm)
 local pivotPos:any=nil
 local pivotBias:any=R.v(0,0,0)
@@ -247,7 +254,7 @@ end
 -- per tick, with persistent cursors and regular contact refreshes.
 local cacheActor,cacheLeg,cacheKey=1,1,0
 local function cacheSlice():boolean
-    for _=1,12 do
+    for _=1,(crowd and 16 or 12) do
         local r=rigs[cacheActor]
         if not r then return true end
         if not r.lleg or not r.rleg then
@@ -307,6 +314,22 @@ local function batch(r:any, neutral:boolean, phase:number?):boolean
     if isBorrowed(r.h) then borrowedPosed=true end
     return true
 end
+local function sweepPose(phase:number?):boolean
+    local n=#rigs;if n==0 then return true end
+    local count=crowd and math.min(n,phase and 18 or 10) or n
+    local playerSeen=false
+    for _=1,count do
+        local r=rigs[poseCursor];poseCursor=poseCursor%n+1
+        if r and r.left.solved and r.right.solved then
+            if isBorrowed(r.h) then playerSeen=true end
+            if not batch(r,false,phase) then return false end
+        end
+    end
+    if crowd and phase and borrowedActive and not playerSeen and rigs[1] and isBorrowed(rigs[1].h) then
+        if not batch(rigs[1],false,phase) then return false end
+    end
+    return true
+end
 local function capture(i:number):boolean
     local h=director.actors[i];local p=director.points[i]
     local ok,x,y,z=call("ENTITY::GET_ENTITY_COORDS","h,b->v3",h,true)
@@ -349,14 +372,32 @@ local function solve(c:any):boolean
     local wrist=R.sub(t,R.mul(d,.07));wrist=R.add(wrist,c.correction or R.v(0,0,0))
     local q=R.limb(c,wrist,R.v(0,0,-1));if not q then return false end;c.solved=q;return true
 end
-local function measure(): (number,number)
-    local sum,max=0,0
-    for _,l in ipairs(links) do
-        local p,q=palm(l.a,l.ar),palm(l.b,l.bl);if not p or not q then return math.huge,math.huge end
-        local d=R.dist(p,q);sum+=d;max=math.max(max,d)
-        l.p,l.q=p,q
+local function resetMeasure() measureCursor=1;measureSum=0;measureMax=0;measureValid=0 end
+local function validPalm(r:any,c:any):any
+    local p=palm(r,c);if not p then return nil end
+    if crowd then
+        local ok,x,y,z=call("ENTITY::GET_ENTITY_COORDS","h,b->v3",r.h,true)
+        if not ok or type(x)~="number" or type(y)~="number" or type(z)~="number" then return nil end
+        if R.dist(p,R.v(x,y,z))>1.65 then return nil end -- stale/offscreen skeleton sample
     end
-    return sum/#links,max
+    return p
+end
+local function measure(): (number?,number?)
+    local n=#links;if n==0 then return math.huge,math.huge end
+    local cap=crowd and math.min(n,10) or n
+    for _=1,cap do
+        local l=links[measureCursor];if not l then break end
+        local p,q=validPalm(l.a,l.ar),validPalm(l.b,l.bl);l.p,l.q=p,q
+        if p and q then local d=R.dist(p,q);measureSum+=d;measureMax=math.max(measureMax,d);measureValid+=1 end
+        measureCursor+=1
+    end
+    if measureCursor<=n then return nil,nil end
+    local valid,sum,max=measureValid,measureSum,measureMax;resetMeasure()
+    if valid<(crowd and math.ceil(n*.7) or n) then return math.huge,math.huge end
+    return sum/valid,max
+end
+local function scheduleSolve(nextStage:string,reason:string)
+    solveCursor=1;solveNext=nextStage;solveReason=reason;stage="solve_slice";acc=0;resetMeasure()
 end
 local function restoreFormation(reason:string)
     if borrowedActive then director:stop("player participation ended: "..reason);clearPivot();stage="hold";menuOpen=true;menuNote="Player released. Retry on flat sand.";return end
@@ -372,7 +413,7 @@ local function restoreFormation(reason:string)
     end
     clearPivot();stage="hold";acc=0;menuOpen=true;menuNote="Pivot calibration failed. Stop and retry."
 end
-local function reset() clearPivot();borrowedHandle=nil;borrowedActive=false;borrowedPosed=false;borrowedPoint=nil;activeGuest=nil;guestRequest=nil;stageAge=0;gestureCursor=1;gestureCount=0;refreshCount=0;regripIdx=1;regripRounds=0;regripRetry=0;regripGood=0;stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
+local function reset() clearPivot();poseCursor=1;solveCursor=1;resetMeasure();borrowedHandle=nil;borrowedActive=false;borrowedPosed=false;borrowedPoint=nil;activeGuest=nil;guestRequest=nil;stageAge=0;gestureCursor=1;gestureCount=0;refreshCount=0;regripIdx=1;regripRounds=0;regripRetry=0;regripGood=0;stage="idle";elapsed=0;motionTime=0;acc=0;report=0;sampleIdx=1;rounds=0;rigs={};links={};badGrip=0;updateCount=0;cacheActor=1;cacheLeg=1;cacheKey=0 end
 local function tick(dt:number)
     if director.state~="dancing" then if stage~="idle" then reset() end;drainPivot();return end
     elapsed+=math.clamp(dt,0,.15);acc+=math.clamp(dt,0,.15);report+=math.clamp(dt,0,.15);stageAge+=math.clamp(dt,0,.15)
@@ -385,15 +426,24 @@ local function tick(dt:number)
         if sampleIdx>#director.actors then
             if not assign() then director:stop("linked formation failed preflight");return end
             cx,cy=0,0;for _,p in ipairs(director.points) do cx+=p.x;cy+=p.y end;cx/=#director.points;cy/=#director.points
-            for _,r in ipairs(rigs) do if not solve(r.left) or not solve(r.right) or not batch(r,false,nil) then director:stop("rig solve rejected");return end end
-            stage="contact";acc=0;elapsed=0;host.log(string.format("%d shared grip targets solved; measuring actual contact.",#rigs))
+            scheduleSolve("contact","rig solve rejected");elapsed=0;host.log(string.format("%d shared grip targets prepared; solving in slices.",#rigs))
         end
+        return
+    end
+    if stage=="solve_slice" then
+        local count=crowd and 5 or #rigs
+        for _=1,count do
+            local r=rigs[solveCursor];if not r then break end
+            if not solve(r.left) or not solve(r.right) or not batch(r,false,nil) then director:stop(solveReason);return end
+            solveCursor+=1
+        end
+        if solveCursor>#rigs then stage=solveNext;acc=0;stageAge=0;poseCursor=1;host.log("Pose solve complete: "..stage) end
         return
     end
     if stage=="contact" then
         if acc<.45 then return end;acc=0
-        local avg,max=measure();host.log(string.format("Grip validation %d: mean=%.3f m max=%.3f m",rounds,avg,max))
-        if avg<.18 and max<.33 then
+        local avg,max=measure();if not avg or not max then return end;host.log(string.format("Grip validation %d: mean=%.3f m max=%.3f m",rounds,avg,max))
+        if avg<(crowd and .21 or .18) and max<(crowd and .58 or .33) then
             stage="cache";acc=0;cacheActor=1;cacheLeg=1;cacheKey=0;host.log("Grip gate passed; preparing step keys in bounded slices while maintaining contact.");return
         end
         if rounds>=6 or avg>.65 then stage="hold";host.log("Grip validation below acceptance; holding still rather than hiding failure.");return end
@@ -407,16 +457,13 @@ local function tick(dt:number)
                 end
             end
         end
-        for _,r in ipairs(rigs) do if not solve(r.left) or not solve(r.right) or not batch(r,false,nil) then director:stop("rig correction rejected");return end end
-        rounds+=1;return
+        rounds+=1;scheduleSolve("contact","rig correction rejected");return
     end
     if stage=="cache" then
         local complete=cacheSlice()
         if acc>=.20 or complete then
             acc=0
-            for _,r in ipairs(rigs) do
-                if not batch(r,false,nil) then director:stop("contact refresh failed");return end
-            end
+            if not sweepPose(nil) then director:stop("contact refresh failed");return end
         end
         if complete then
             -- Use a known, previously spawned model; the cookbook sample prop
@@ -429,7 +476,7 @@ local function tick(dt:number)
         return
     end
     if stage=="pivot_wait" then
-        if acc>=.20 then acc=0;for _,r in ipairs(rigs) do if not batch(r,false,nil) then director:stop("pivot wait pose failed");return end end end
+        if acc>=.20 then acc=0;if not sweepPose(nil) then director:stop("pivot wait pose failed");return end end
         if not pivotRequest then director:stop("missing pivot request");return end
         local st,h=host.poll(pivotRequest)
         if st==2 then
@@ -453,7 +500,7 @@ local function tick(dt:number)
     end
     if stage=="pivot_attach" then
         if not pivot or not exists(pivot) then director:stop("pivot lost");return end
-        if acc>=.2 then acc=0;for _,r in ipairs(rigs) do if not batch(r,false,nil) then director:stop("attachment pose failed");return end end end
+        if acc>=.2 then acc=0;if not sweepPose(nil) then director:stop("attachment pose failed");return end end
         local r=rigs[attached+1]
         if not r then stage="pivot_check";stageAge=0;acc=0;regripGood=0;regripRounds=0;return end
         if attachPhase=="attach" then
@@ -508,11 +555,11 @@ local function tick(dt:number)
     end
     if stage=="pivot_check" then
         if acc<.35 then return end;acc=0
-        for _,r in ipairs(rigs) do if not batch(r,false,nil) then director:stop("pivot check pose failed");return end end
+        if not sweepPose(nil) then director:stop("pivot check pose failed");return end
         if stageAge<.8 then return end
-        local avg,max=measure();host.log(string.format("Shared pivot grip mean=%.3f m max=%.3f m",avg,max))
+        local avg,max=measure();if not avg or not max then return end;host.log(string.format("Shared pivot grip mean=%.3f m max=%.3f m",avg,max))
         regripRounds+=1
-        if avg<.16 and max<.33 then regripGood+=1 end
+        if avg<(crowd and .21 or .16) and max<(crowd and .58 or .33) then regripGood+=1 end
         if regripGood>=2 then
             stage="rotate";motionTime=0;acc=0;badGrip=0;updateCount=0;report=0;gestureCursor=1;gestureCount=0;refreshCount=0
             host.log("All actors verified on shared pivot; single-transform rotation started.");return
@@ -535,24 +582,23 @@ local function tick(dt:number)
             else regripRetry+=1 end
             if regripRetry>=3 then stage="hold";menuNote="Could not recalibrate; stop and retry.";menuOpen=true;host.log("Holding visible circle; attached bone scan unavailable.");return end
             -- Refresh every other actor while the slower scan progresses.
-            if regripIdx%3==0 then for _,other in ipairs(rigs) do if other~=r and not batch(other,false,nil) then director:stop("scan refresh failed");return end end end
+            if regripIdx%3==0 or crowd then if not sweepPose(nil) then director:stop("scan refresh failed");return end end
             return
         end
         for _,other in ipairs(rigs) do other.oldLeft=other.left;other.oldRight=other.right;other.left=other.scannedLeft;other.right=other.scannedRight end
         local previousLinks=links
         local solved=assign(false)
-        if solved then for _,other in ipairs(rigs) do if not solve(other.left) or not solve(other.right) then solved=false;break end end end
+
         if not solved then
             for _,other in ipairs(rigs) do other.left=other.oldLeft;other.right=other.oldRight end;links=previousLinks
             stage="hold";menuNote="Grip unreachable; stop and try again.";menuOpen=true;host.log("Holding visible circle after regrip solve refused.");return
         end
-        for _,other in ipairs(rigs) do if not batch(other,false,nil) then director:stop("attached regrip batch rejected");return end end
-        stage="pivot_calibrate";acc=0;regripRounds=0;regripGood=0;host.log("Attached shoulder geometry solved; calibrating actual palm gap.");return
+        regripRounds=0;regripGood=0;scheduleSolve("pivot_calibrate","attached regrip batch rejected");host.log("Attached shoulder geometry prepared; calibrating actual palm gap.");return
     end
     if stage=="pivot_calibrate" then
         if acc<.45 then return end;acc=0
-        local avg,max=measure();host.log(string.format("Attached grip recalibration %d: mean=%.3f m max=%.3f m",regripRounds,avg,max))
-        if avg<.17 and max<.38 then regripGood+=1 else regripGood=0 end
+        local avg,max=measure();if not avg or not max then return end;host.log(string.format("Attached grip recalibration %d: mean=%.3f m max=%.3f m",regripRounds,avg,max))
+        if avg<(crowd and .22 or .17) and max<(crowd and .60 or .38) then regripGood+=1 else regripGood=0 end
         if regripGood>=2 then
             stage="rotate";motionTime=0;acc=0;badGrip=0;updateCount=0;report=0;gestureCursor=1;gestureCount=0;refreshCount=0
             host.log("Recalibrated shared pivot; single-transform rotation started.");return
@@ -566,10 +612,9 @@ local function tick(dt:number)
                 c.correction=n>.16 and R.mul(corr,.16/n) or corr
             end end
         end
-        for _,r in ipairs(rigs) do if not solve(r.left) or not solve(r.right) or not batch(r,false,nil) then director:stop("attached calibration rejected");return end end
-        regripRounds+=1;return
+        regripRounds+=1;scheduleSolve("pivot_calibrate","attached calibration rejected");return
     end
-    if stage=="hold" then if acc>=.5 then acc=0;for _,r in ipairs(rigs) do batch(r,false,nil) end end;return end
+    if stage=="hold" then if acc>=.5 then acc=0;sweepPose(nil) end;return end
     if stage=="rotate" then
         motionTime+=math.clamp(dt,0,.12)
         -- Called on every game frame: do not discard accumulated delta at a 20 Hz boundary.
@@ -590,16 +635,14 @@ local function tick(dt:number)
         end
         gestureCursor=gestureCursor%#rigs+1
         if gestureCursor==1 then refreshCount+=1 end
-        for _,r in ipairs(rigs) do
-            if not batch(r,false,motionTime/cycleDuration) then director:stop("pose rejected during rotation");return end
-        end
+        if not sweepPose(motionTime/cycleDuration) then director:stop("pose rejected during rotation");return end
         if report>=2 then
             if borrowedActive and borrowedHandle then
                 local ok,linked=call("ENTITY::IS_ENTITY_ATTACHED_TO_ENTITY","h,h->b",borrowedHandle,pivot)
                 if not ok or linked~=true then director:stop("player detached; released safely");return end
             end
-            local sec=report;report=0;local avg,max=measure();host.log(string.format("Rotating grip mean=%.3f m max=%.3f m cadence=%.1f updates/s gestures=%d",avg,max,updateCount/sec,gestureCount));updateCount=0;gestureCount=0
-            if avg>.33 or max>1.0 then badGrip+=1 else badGrip=0 end
+            local avg,max=measure();if not avg or not max then return end;local sec=report;report=0;host.log(string.format("Rotating grip mean=%.3f m max=%.3f m cadence=%.1f updates/s gestures=%d",avg,max,updateCount/sec,gestureCount));updateCount=0;gestureCount=0
+            if avg>(crowd and .38 or .33) or max>(crowd and 1.15 or 1.0) then badGrip+=1 else badGrip=0 end
             if badGrip>=3 then stage="hold";host.log("Ring paused: persistent grip drift beyond tolerance.") end
         end
     end
@@ -618,7 +661,9 @@ local function menuAction(delta:number)
         elseif not idle then menuNote="Previous actors still cleaning up."
         elseif native.resolve("PED::GET_PED_BONE_COORDS") and host.customReady() then
             reset();activeStyle=chosenStyle;activeBpm=chosenBpm;activeRadius=Choreo.radius(chosenCount)
-            cycleDuration=Choreo.duration(activeStyle,activeBpm);cycleSamples=activeStyle==1 and 144 or 48
+            crowd=chosenCount>12
+            poseOptions.ttl_ms=crowd and 4500 or 1800
+            cycleDuration=Choreo.duration(activeStyle,activeBpm);cycleSamples=crowd and (activeStyle==1 and 60 or 32) or (activeStyle==1 and 144 or 48)
             if chosenCast~=1 then
                 local h=currentPlayer();if not h then menuNote="Current player unavailable.";return end
                 local okAttached,alreadyAttached=call("ENTITY::IS_ENTITY_ATTACHED","h->b",h)
@@ -647,7 +692,7 @@ local function menuAction(delta:number)
         else menuNote="Rig API unavailable." end
     elseif menuRow==6 then menuOpen=false
     elseif not idle then menuNote="Stop the circle before changing settings."
-    elseif menuRow==2 then chosenCount=math.clamp(chosenCount+delta,4,12)
+    elseif menuRow==2 then chosenCount=math.clamp(chosenCount+delta,4,50)
     elseif menuRow==3 then chosenStyle=(chosenStyle-1+delta)%2+1;chosenBpm=chosenStyle==1 and 145 or 115
     elseif menuRow==4 then chosenBpm=math.clamp(chosenBpm+delta*5,90,170)
     elseif menuRow==5 then chosenCast=(chosenCast-1+delta)%3+1 end
@@ -664,8 +709,11 @@ vise.on_tick(function(dt:number)
     if down and not held then menuOpen=not menuOpen;menuRow=1;menuNote="Select with arrows, Enter to apply." end
     held=down
     local up,dn,left,right,enter,back,esc=pressed(0x26),pressed(0x28),pressed(0x25),pressed(0x27),pressed(0x0D),pressed(0x08),pressed(0x1B)
+    local pageUp,pageDown=pressed(0x21),pressed(0x22)
     if menuOpen then
-        if back or esc then menuOpen=false
+        if pageUp and menuRow==2 then menuAction(5)
+        elseif pageDown and menuRow==2 then menuAction(-5)
+        elseif back or esc then menuOpen=false
         elseif up then menuRow=(menuRow-2)%6+1
         elseif dn then menuRow=menuRow%6+1
         elseif enter then menuAction(1)
@@ -688,17 +736,23 @@ vise.on_tick(function(dt:number)
 end)
 if vise.ui and vise.ui.on_hud then
     vise.ui.on_hud(function()
-        if not menuOpen then return end
+        if not menuOpen and (not crowd or director.state=="idle" or stage=="rotate" or stage=="hold") then return end
         local w,h=vise.ui.viewport_size();if not w or not h or w<=0 or h<=0 then return end
         local ui=vise.ui;local scale=math.clamp(h/900,.75,1.25)
         local x,y=math.max(18,w*.035),math.max(18,h*.07)
         local width=math.min(w*.58,520*scale);local rh=39*scale;local height=374*scale
         local function rect(a:number,b:number,c:number,d:number,r:number,g:number,bl:number,alpha:number) ui.draw_rect(a,b,c,d,r,g,bl,alpha,0) end
         local function txt(a:number,b:number,t:string,r:number,g:number,bl:number) ui.draw_text(a,b,t,r,g,bl,1) end
+        if not menuOpen then
+            rect(x,y,width,58*scale,.025,.04,.055,.93)
+            txt(x+12*scale,y+8*scale,"HORA FESTIVAL | "..tostring(#director.actors).."/"..chosenCount.." joining",1,.89,.53)
+            txt(x+12*scale,y+30*scale,stage.." | rig "..#rigs.." | keys "..math.min(cacheActor,#rigs).." | attached "..attached,.7,.85,.9)
+            return
+        end
         rect(x,y,width,height,.025,.04,.055,.96);rect(x,y,width*.34,4*scale,.06,.36,.83,1)
         rect(x+width*.34,y,width*.33,4*scale,.98,.80,.10,1);rect(x+width*.67,y,width*.33,4*scale,.87,.10,.20,1)
         txt(x+16*scale,y+16*scale,"H O R A  /  V I C E  C I T Y",1,.89,.53)
-        txt(x+16*scale,y+41*scale,"DANCE STUDIO  |  v0.7.2",.63,.78,.85)
+        txt(x+16*scale,y+41*scale,"DANCE STUDIO  |  v0.8.0",.63,.78,.85)
         local live=director.state~="idle"
         local rows={{live and "Opreste hora" or "Porneste hora",live and stage or "START"},{"Dansatori",tostring(chosenCount)},{"Coregrafie",styleNames[chosenStyle]},{"Tempo",tostring(chosenBpm).." BPM"},{"Participare",castNames[chosenCast]},{"Inchide meniul","BACK"}}
         for i,row in ipairs(rows) do
@@ -713,4 +767,4 @@ if vise.ui and vise.ui.on_hud then
     end)
 end
 vise.on_unload(function(reason) if reason~="shutdown" and native.available() then director:unload();clearPivot();if pivotRequest then host.release(pivotRequest);pivotRequest=nil end end end)
-host.log("v0.7.2 Hora Studio ready: Ctrl+Shift+I opens the dance menu. Stop U/H/J first.")
+host.log("v0.8.0 Hora Studio ready: Ctrl+Shift+I opens the dance menu. Stop U/H/J first.")

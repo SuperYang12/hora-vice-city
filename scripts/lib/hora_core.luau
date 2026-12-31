@@ -20,8 +20,8 @@ export type Host = {
 }
 export type Config = { count: number?, radius: number?, forward: number?, borrowed: string? }
 function M.formation(px: number, py: number, pz: number, heading: number, count: number, radius: number, forward: number): {Point}
-    assert(count >= 4 and count <= 12 and count % 1 == 0)
-    assert(radius >= .75 and radius <= 4.5)
+    assert(count >= 4 and count <= 50 and count % 1 == 0)
+    assert(radius >= .75 and radius <= 10)
     assert(forward >= radius and forward <= 12)
     local cx = px - math.sin(heading) * forward
     local cy = py + math.cos(heading) * forward
@@ -162,7 +162,19 @@ function M.new(host: Host, config: Config?): any
             -- original clip to stream. Stock fallback remains available.
             self.elapsed+=dt
             if self.elapsed>=0.25 and (not self.wantCustom or self.host.customReady() or self.elapsed>=3) then
-                self:beginDance()
+                if self.count>12 then
+                    if not self.wantCustom or not self.host.customReady() then self:stop("crowd rig unavailable");return end
+                    self.activation=1;self.state="activating"
+                else self:beginDance() end
+            end
+            return
+        end
+        if self.state=="activating" then
+            for _=1,4 do
+                local h=self.actors[self.activation]
+                if not h then self.actualMode="hora";self.state="dancing";self.check=0;self.host.log("Hora: "..tostring(#self.actors).." dancers started together (hora).");return end
+                if not self.host.startCustom(h) then self:stop("crowd actor setup refused");return end
+                self.activation+=1
             end
             return
         end
